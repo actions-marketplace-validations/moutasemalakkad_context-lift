@@ -864,6 +864,74 @@ def _cmd_review(args: argparse.Namespace) -> int:
     domain = getattr(args, "domain", None)
     spec = getattr(args, "spec", None)
     timeout = getattr(args, "timeout", None)
+    db_role = getattr(args, "db_role", None)
+    want_json = bool(getattr(args, "json", False))
+
+    if getattr(args, "diff", None):
+        from ..diff_review import DiffReviewError, format_diff_prepare, prepare_diff
+
+        if not db:
+            print("review --diff needs --db (SQLite/DuckDB file, URI, or directory of per-db_id DBs)", file=sys.stderr)
+            return 2
+        ctrl_csv, treat_csv = args.diff
+        out_dir = args.out or "diff_review"
+        try:
+            prep = prepare_diff(
+                ctrl_csv,
+                treat_csv,
+                db=db,
+                out_dir=out_dir,
+                floor_csv=getattr(args, "floor", None),
+                render_html=bool(getattr(args, "html", False)),
+                timeout=timeout,
+                db_role=db_role,
+            )
+        except DiffReviewError as exc:
+            print(f"review --diff refused: {exc}", file=sys.stderr)
+            return 2
+        if want_json:
+            print(json.dumps(prep.to_dict(), indent=2))
+            return 0
+        print(format_diff_prepare(prep))
+        return 0
+
+    if getattr(args, "verdict", False):
+        from ..diff_review import DiffReviewError, compute_diff_verdict, format_diff_verdict
+
+        if not args.sheet:
+            print("review --verdict needs --sheet diff.csv", file=sys.stderr)
+            return 2
+        if getattr(args, "import_decisions", None):
+            from ..steward_review import import_steward_decisions
+
+            _require_file(args.import_decisions, "the steward decisions (--import-decisions)")
+            try:
+                imported = import_steward_decisions(args.sheet, args.import_decisions)
+            except ValueError as refused:
+                print(f"review --import-decisions refused: {refused}", file=sys.stderr)
+                return 2
+            if not want_json:
+                print(
+                    f"decisions -> {imported['sheet_path']}   ({imported['updated']} row(s) "
+                    f"updated: {imported['approved']} approved, {imported['wrong_definition']} "
+                    f"wrong definition, {imported['not_a_question']} not a question, "
+                    f"{imported.get('neither', 0)} neither; "
+                    f"{imported['comments_added']} comment(s) for --harvest)"
+                )
+        try:
+            vres = compute_diff_verdict(
+                args.sheet,
+                target_pp=float(getattr(args, "target", 10.0) or 10.0),
+            )
+        except DiffReviewError as exc:
+            print(f"review --verdict refused: {exc}", file=sys.stderr)
+            return 2
+        if want_json:
+            print(json.dumps(vres.to_dict(), indent=2))
+            return 0
+        print(format_diff_verdict(vres))
+        return 0
+
     if getattr(args, "agreement", False):
         if not args.sheet:
             print("review --agreement needs --sheet review.csv")

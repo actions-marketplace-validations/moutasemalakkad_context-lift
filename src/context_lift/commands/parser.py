@@ -70,6 +70,7 @@ from .tools_cmds import (
     _cmd_spec_schema,
     _cmd_suggest,
     _cmd_verify_attestation,
+    _cmd_xray,
 )
 
 
@@ -111,7 +112,7 @@ VERB_GROUPS: dict[str, tuple[str, ...]] = {
     "the eight that complete one measurement": CORE_VERBS,
     "after you have a result": ("classes", "attribute", "history", "bisect",
                                 "triage", "worklist", "climb", "suggest"),
-    "build a question set": ("init", "log", "mine", "review", "ingest-failures",
+    "build a question set": ("init", "xray", "log", "mine", "review", "ingest-failures",
                              "draft-context", "draft-rules", "rewrite-questions",
                              "audit-golds", "curate-examples", "build-examples",
                              "mine-context", "context-write", "estate-shape",
@@ -154,7 +155,10 @@ def grouped_verbs(choices) -> str:
 
 
 HELP_EPILOG = """\
-the eight above complete one measurement. after you have a result:
+the eight above complete one measurement. start without writing golds:
+  xray        find live SQL traps and disagreements read-only (0 LLM calls)
+
+after you have a result:
   classes     what each KIND of context paid for, by leaving one out
   attribute   which written line moved which question
   history     what was fixed and what broke, across every round
@@ -578,6 +582,27 @@ def _build_parser(show_all: bool = False) -> argparse.ArgumentParser:
                           help="override the input token price for --model")
     review_p.add_argument("--output-price", type=float, default=None, metavar="USD_PER_MILLION",
                           help="override the output token price for --model")
+    review_p.add_argument(
+        "--diff", nargs=2, default=None, metavar=("CONTROL.csv", "TREATMENT.csv"),
+        help="blinded changed-answer adjudication: run both prediction CSVs read-only, "
+             "filter to changed answers via symmetric compare(), and write blinded diff.csv "
+             "plus hidden .diff_key.json (zero control/treatment labels in CSV or HTML)")
+    review_p.add_argument(
+        "--floor", default=None, metavar="CONTROL_RERUN.csv",
+        help="with --diff: second run of the control arm to measure baseline instability floor")
+    review_p.add_argument(
+        "--verdict", action="store_true",
+        help="unblind adjudicated diff.csv decisions (standalone or with --import-decisions), "
+             "write golds_exhaust.csv and needs_gold.csv, and print paired ADJUDICATED verdict")
+    review_p.add_argument(
+        "--target", type=float, default=10.0, metavar="POINTS",
+        help="with --verdict: target lift in points for UNDERPOWERED check (default 10.0)")
+    review_p.add_argument(
+        "--timeout", type=float, default=None, metavar="SECONDS",
+        help="per-statement read-only timeout in seconds for --html previews or --diff")
+    review_p.add_argument(
+        "--db-role", default=None, metavar="ROLE",
+        help="explicit warehouse caller role / identity for RLS & masking")
     review_p.set_defaults(func=_cmd_review)
 
     rules_p = sub.add_parser(
@@ -2302,6 +2327,39 @@ def _build_parser(show_all: bool = False) -> argparse.ArgumentParser:
                            help="write reviewable Markdown diff pack here")
     suggest_p.set_defaults(func=_cmd_suggest)
 
+    xray_p = sub.add_parser(
+        "xray",
+        help="find live SQL traps and disagreements read-only (0 LLM calls) and write xray/forks.csv",
+    )
+    xray_p.add_argument("--db", required=True, help=DB_HELP)
+    xray_p.add_argument("--spec", default=None, metavar="DIR",
+                        help="optional spec directory for dead-enum and cross-layer checks")
+    xray_p.add_argument("--dbt", default=None, metavar="PATH",
+                        help="optional dbt project dir, schema/MetricFlow YAML, or target/manifest.json")
+    xray_p.add_argument("--snowflake-semantic", dest="snowflake_semantic", default=None, metavar="PATH",
+                        help="optional Snowflake Semantic View YAML/JSON specification")
+    xray_p.add_argument("--ossie", default=None, metavar="PATH",
+                        help="optional Apache Ossie semantic model YAML/JSON file")
+    xray_p.add_argument("--lookml", default=None, metavar="PATH",
+                        help="optional LookML project directory")
+    xray_p.add_argument("--allow-untested-version", action="store_true",
+                        help="with --ossie: read an untested Ossie spec version")
+    xray_p.add_argument("--golds", default=None, metavar="FILE",
+                        help="optional gold CSV/JSON to audit which discovered forks hit existing golds")
+    xray_p.add_argument("--all", action="store_true",
+                        help="show every discovered fork without the default limit and include ID columns")
+    xray_p.add_argument("--limit", type=int, default=10, metavar="N",
+                        help="maximum forks to print and write (default 10; ignored with --all)")
+    xray_p.add_argument("--out", default="xray/forks.csv", metavar="FILE.csv",
+                        help="where to write Steward-ready forks CSV (default: xray/forks.csv)")
+    xray_p.add_argument("--no-write", action="store_true",
+                        help="inspect and report only; do not write forks.csv")
+    xray_p.add_argument("--timeout", type=float, default=None, metavar="SECONDS",
+                        help="per-statement read-only timeout in seconds")
+    xray_p.add_argument("--db-role", default=None, metavar="ROLE",
+                        help="explicit warehouse caller role / identity for RLS & masking")
+    xray_p.set_defaults(func=_cmd_xray)
+
     for _subparser in sub.choices.values():
         if not any("--json" in _act.option_strings for _act in _subparser._actions):
             _subparser.add_argument(
@@ -2488,6 +2546,11 @@ def _wrap_json_handler(handler):
                 "output": raw.rstrip("\n"),
                 "lines": raw.splitlines(),
             }
+            extra = getattr(args, "_json_extra", None)
+            if isinstance(extra, dict):
+                for k, v in extra.items():
+                    if k not in payload:
+                        payload[k] = v
             sys.stdout.write(json.dumps(payload, indent=1) + "\n")
             return code
 
@@ -2508,6 +2571,11 @@ def _wrap_json_handler(handler):
             "output": raw.rstrip("\n"),
             "lines": raw.splitlines(),
         }
+        extra = getattr(args, "_json_extra", None)
+        if isinstance(extra, dict):
+            for k, v in extra.items():
+                if k not in payload:
+                    payload[k] = v
         sys.stdout.write(json.dumps(payload, indent=1) + "\n")
         return rc
 

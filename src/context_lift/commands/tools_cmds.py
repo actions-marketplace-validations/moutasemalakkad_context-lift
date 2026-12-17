@@ -454,3 +454,67 @@ def _cmd_suggest(args: argparse.Namespace) -> int:
     if not getattr(args, "out", None):
         sys.stdout.write(res.to_markdown())
     return 0
+
+
+def _cmd_xray(args: argparse.Namespace) -> int:
+    """Discover live SQL traps and disagreements read-only with zero LLM calls."""
+    from ..workspace import redact_uri_secrets
+    from ..xray import format_xray_report, run_xray, write_forks_csv
+
+    if not getattr(args, "db", None):
+        print("xray needs --db (SQLite, DuckDB, or warehouse URI)", file=sys.stderr)
+        return 2
+
+    layers: list[tuple[str, object]] = []
+    if getattr(args, "dbt", None):
+        from ..semantic import read_dbt
+        layers.append(("dbt", read_dbt(args.dbt)))
+    if getattr(args, "snowflake_semantic", None):
+        from ..semantic import read_snowflake_semantic
+        layers.append(("snowflake-semantic", read_snowflake_semantic(args.snowflake_semantic)))
+    if getattr(args, "ossie", None):
+        from ..ossie import read_ossie
+        layers.append(("ossie", read_ossie(args.ossie, getattr(args, "allow_untested_version", False))))
+    if getattr(args, "lookml", None):
+        from ..semantic import read_lookml
+        layers.append(("lookml", read_lookml(args.lookml)))
+
+    spec = _spec_for(args) if getattr(args, "spec", None) else None
+    golds_path = getattr(args, "golds", None)
+    if golds_path:
+        _require_file(golds_path, "the gold set (--golds)")
+
+    try:
+        executor = _executor_for(args, None)
+        report = run_xray(
+            executor,
+            db_label=str(args.db),
+            spec=spec,
+            layers=layers,
+            golds_path=golds_path,
+            include_all=bool(getattr(args, "all", False)),
+            limit=int(getattr(args, "limit", 10) if getattr(args, "limit", None) is not None else 10),
+        )
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
+        print(f"xray refused: {redact_uri_secrets(str(exc))}", file=sys.stderr)
+        return 2
+    finally:
+        close = getattr(locals().get("executor"), "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                pass
+
+    written_path: str | None = None
+    no_write = bool(getattr(args, "no_write", False))
+    out_target = getattr(args, "out", None) or "xray/forks.csv"
+    if not no_write and report.forks:
+        written = write_forks_csv(report.forks, out_target)
+        written_path = str(written)
+
+    if getattr(args, "json", False):
+        print(json.dumps(report.to_dict(out_path=written_path), indent=2))
+        return 0
+    print(format_xray_report(report, out_path=written_path))
+    return 0

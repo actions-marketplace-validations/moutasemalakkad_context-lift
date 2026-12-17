@@ -21,9 +21,15 @@ pip install contextlift                 # zero deps: SQLite, lint, stats, verdic
 pip install "contextlift[duckdb,yaml]"  # add [postgres] [snowflake] [databricks] [bigquery] [lookml]
 ```
 
-## Level 1: Initialize and lint what you already have (2 minutes, $0)
+## Level 1: X-ray your database and lint what you already have (2 minutes, $0)
 
-Point `contextlift init` at your local database (and optional dbt project or SQL folder):
+Before writing a single test question, scan your database read-only (0 LLM calls) for concrete traps where two plausible SQL queries return different live answers (`NUMBER STORED AS TEXT`, `FAN-OUT JOIN`, `ORPHAN JOIN`, `CASE / DEAD ENUM`):
+
+```sh
+contextlift xray --db warehouse.duckdb
+```
+
+`xray` writes Steward-ready `xray/forks.csv` (`source="xray-fork"`) that flows directly into `review --html` and `gate`. Next, point `contextlift init` at your local database (and optional dbt project or SQL folder):
 
 ```sh
 contextlift init --db warehouse.duckdb --dbt .
@@ -48,7 +54,7 @@ contextlift lint --spec spec/ --dbt . --db warehouse.duckdb
 
 ## Level 2: Prove a change on real SQL (10 minutes)
 
-Build a gold answer key (`golds.csv` with `id,question,gold_sql`) from production agent failures:
+Build a gold answer key (`golds.csv` with `id,question,gold_sql`) by picking answers from `xray/forks.csv`, running a blinded changed-answer diff (`contextlift review --diff ctrl.csv treat.csv --db warehouse.duckdb --html` followed by `review --sheet diff_review/diff.csv --import-decisions decisions.json --verdict`), or ingesting production agent failures:
 
 ```sh
 contextlift ingest-failures --input prod_failures.jsonl --out review/review.csv
@@ -71,7 +77,7 @@ contextlift split --golds golds_clean.csv \
   --out-curate curate_ids.txt --out-holdout holdout_ids.txt
 ```
 
-`gate` checks every gold statement against 16 defect classes (including `EXEC_FAIL`, `ZERO_ROWS`, `WHOLE_ROW`, `DEGENERATE`, and `TIMEOUT`) and 4 warnings (`MISSING_LITERAL`, `MISSING_ORDER`, `MISSING_PROJECTION`, `LITERAL_ON_WRONG_COLUMN`).
+`gate` checks every gold statement against 17 defect classes (including `EXEC_FAIL`, `ZERO_ROWS`, `WHOLE_ROW`, `DEGENERATE`, `TEXT_NUMERIC_SORT`, and `TIMEOUT`) and 4 warnings (`MISSING_LITERAL`, `MISSING_ORDER`, `MISSING_PROJECTION`, `LITERAL_ON_WRONG_COLUMN`).
 
 Now run one paired evaluation round over the cleaned gold set (export your model key and `CONTEXTLIFT_SIGN_KEY` to produce a signed HMAC-SHA256 attestation):
 

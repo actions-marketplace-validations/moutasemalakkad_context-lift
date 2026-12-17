@@ -277,7 +277,7 @@ def finish(sheet_path: str | pathlib.Path, out_path: str | pathlib.Path) -> dict
     for row in rows:
         src = strip_csv_guard(row.get("source") or "").strip()
         stored_hash = strip_csv_guard(row.get("sql_sha256") or "").strip()
-        if src != PERSON_SOURCE or not stored_hash:
+        if (src != PERSON_SOURCE and not src.endswith(f":{PERSON_SOURCE}")) or not stored_hash:
             continue
         raw_sql = strip_csv_guard(row.get("gold_sql", ""))
         if not _stored_sql_hash_matches(stored_hash, raw_sql):

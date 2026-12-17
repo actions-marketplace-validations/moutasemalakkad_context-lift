@@ -18,14 +18,14 @@ contextlift next --workspace .contextlift
 
 Every command accepts `--json` (read fields, never parse prose) and `--workspace DIR` before or after the verb. A `contextlift.yaml` beside the work supplies defaults (`db`, `spec`, `golds`, `budget`, `reps`), and `--db` accepts SQLite, `duckdb://`, `bq://`, `postgresql://`, `snowflake://`, or `databricks://`. Show the cost sheet before any paid call; never add `--yes` or `--allow-lint-refusals` unless the user asked in this conversation, and never pass `--force`.
 
-- **Free**: `demo`, `doctor`, `init`, `lint`, `split`, `arms`, `leak`, `build-examples`, `worklist`, `estate-shape`, `resolvable-lift`, `pr-summary`, `bundle`, `verify-attestation`, `export-otel`, `compile`, `serve-mcp`, `scan`, `share`, `next`.
-- **Cents**: `gate` (runs every gold once), `ingest-failures --db`, `review --html --db`, `spec-push`, `sentinel`.
+- **Free**: `demo`, `doctor`, `init`, `xray`, `lint`, `split`, `arms`, `leak`, `build-examples`, `worklist`, `estate-shape`, `resolvable-lift`, `pr-summary`, `bundle`, `verify-attestation`, `export-otel`, `compile`, `serve-mcp`, `scan`, `share`, `next`.
+- **Cents**: `gate` (runs every gold once), `ingest-failures --db`, `review --html --db`, `review --diff --db`, `spec-push`, `sentinel`.
 - **Dollars**: `round`, `generate`, `classes`, `bisect`, `review --draft`, `mine --write-questions`.
 
-## Core v0.3 loop
+## Core v0.4 loop
 
-1. **Bootstrap and lint (`$0`)**: `contextlift init --db warehouse.duckdb --dbt .` then `contextlift lint --spec spec/ --dbt . --db warehouse.duckdb`. Fix all hard refusals (enum mismatches, cross-layer conflicts across Markdown, dbt, Snowflake Semantic Views, Apache Ossie, LookML) before spending money.
-2. **Build and audit golds**: Collect via `init --sql-dir`, `ingest-failures`, or `mine`; send `review --html` to a business steward; import SQL-hash-verified decisions via `review --import-decisions decisions.json`; run `gate --db warehouse.duckdb --golds golds.csv --timeout 60 --clean-out golds_clean.csv` (16 defect classes, 4 warnings) before believing any score.
+1. **X-ray, bootstrap, and lint (`$0`)**: Run `contextlift xray --db warehouse.duckdb` to surface live SQL traps (`NUMBER STORED AS TEXT`, `FAN-OUT JOIN`, `ORPHAN JOIN`, `CASE / DEAD ENUM`) into `xray/forks.csv` with 0 LLM calls. Run `contextlift init --db warehouse.duckdb --dbt .` then `contextlift lint --spec spec/ --dbt . --db warehouse.duckdb` and fix all hard refusals before spending money.
+2. **Pick answers and audit golds**: Collect via `xray/forks.csv`, `init --sql-dir`, `ingest-failures`, or `mine`, or compare two prediction CSVs with zero upfront golds via blinded `review --diff ctrl.csv treat.csv --db warehouse.duckdb --html` and `review --sheet diff_review/diff.csv --import-decisions decisions.json --verdict`. For full gold sets, send `review --html` to a business steward, import SQL-hash-verified decisions via `review --import-decisions decisions.json`, and run `gate --db warehouse.duckdb --golds golds.csv --timeout 60 --clean-out golds_clean.csv` (17 defect classes including `TEXT_NUMERIC_SORT`, 4 warnings) before believing any score.
 3. **Seal the split**: `split --golds golds_clean.csv` creates disjoint working (`curate.csv`) and reserved (`holdout.csv`) halves.
 4. **Measure and attest**: `round --db warehouse.duckdb --spec spec/ --golds golds_clean.csv --runner ... --budget USD --out round.json --attestation-out .contextlift/attestation.json` (or replay CSVs at `$0`).
 5. **Diagnose on working set only**: **A count is not a cause.** Read three failing pairs side by side before writing anything and ask: is there one cause behind many of these? Check whether the gold itself was under-specified (`MISSING_PROJECTION`: Fix the gold instead) or already defined in dbt, LookML, Snowflake, or Ossie (a declared metric beats a rule somebody has to maintain). Use `triage`, `attribute`, `bisect`, and curate-only `suggest`.

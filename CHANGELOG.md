@@ -12,6 +12,52 @@ themselves rather than a story about them.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+"Pick, don't write" release on PyPI: <https://pypi.org/project/contextlift/0.4.0/>
+
+### Added
+
+- **`contextlift xray` (zero-LLM schema and data trap discovery)**: read-only
+  scanner with 4 core live-data detectors (`NUMBER STORED AS TEXT`,
+  `FAN-OUT JOIN`, `ORPHAN JOIN`, `CASE / DEAD ENUM`) plus optional
+  `CROSS-LAYER CONFLICT` across 2+ semantic layers. Parses foreign keys by
+  splitting `CREATE TABLE (...)` bodies on top-level commas, folds multi-measure
+  fan-out inflation (> 5% true inflation, excluding inner-join shrinkage) per
+  `(parent, child)` pair, audits existing `--golds` hits, and writes
+  Steward-ready `xray/forks.csv` (`source="xray-fork"`) that flows straight
+  through `review --html`, `--import-decisions`, `review --out golds.csv`, and
+  `gate`.
+- **Blinded changed-answer adjudication (`review --diff`, `--floor`, `--verdict`)**:
+  executes two prediction CSVs read-only against a single database or a
+  directory of per-`db_id` SQLite/DuckDB databases, filters to changed answers
+  via symmetric `compare()`, deterministically blinds Option A vs Option B into
+  `diff.csv` and offline `steward_review.html` (zero arm labels) with hidden
+  `.diff_key.json`, supports optional `--floor` control reruns and first-class
+  `"neither"` decisions routing to `needs_gold.csv`, saves approved SQL to
+  `golds_exhaust.csv`, refuses undecided or double-approved pairs, and computes
+  exact paired lift, 95% Tango CI, exact McNemar p-value, and safety badge
+  labeled `ADJUDICATED` without estimating absolute accuracy.
+- **`TEXT_NUMERIC_SORT` gold-gate defect class (17th class)**: detects
+  `MAX()`/`MIN()`/`ORDER BY` on bare or qualified text columns holding numeric
+  strings (excluding `CAST`, arithmetic, aggregates, ISO dates, and zero-padded
+  codes) where alphabetical ordering disagrees with numeric ordering on live
+  SQLite or DuckDB data (for example, `'998'` vs `'1660'` on GeoNuclearData).
+
+### Fixed
+
+- **Non-interactive holdout refusal messaging (`confirm.py`)**: when no
+  controlling terminal is attached on a second holdout read, instruct running
+  interactively at a terminal instead of advertising `--force`.
+- **dbt-only `lint` local database discovery and live-check skip disclosure**:
+  auto-detect a local SQLite or DuckDB database inside `--dbt DIR` when `--spec`
+  and `--db` are omitted, and record an explicit `SKIPPED` note for live enum
+  checks whenever no database executor is attached.
+- **CSV replay, trap-set disclosure, and structured `round --json` verdicts**:
+  stamp `(replayed CSV predictions, no model run)` on replayed CSV rounds,
+  print a `trap-set lift, not workload lift` disclosure when golds originate
+  from `xray-fork`, and merge a structured `verdict` object into `round --json`.
+
 ## [0.3.2] - 2026-12-04
 
 Windows portability and GitHub Marketplace patch release on PyPI: <https://pypi.org/project/contextlift/0.3.2/>

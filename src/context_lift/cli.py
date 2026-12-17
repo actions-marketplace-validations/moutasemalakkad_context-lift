@@ -217,6 +217,7 @@ from .commands.tools_cmds import (
     _cmd_spec_schema,
     _cmd_suggest,
     _cmd_verify_attestation,
+    _cmd_xray,
 )
 from .commands.parser import (
     CORE_VERBS,
