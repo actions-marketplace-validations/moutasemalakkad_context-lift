@@ -517,10 +517,22 @@ def confirm_holdout_read(
             approval="tty",
         )
     if typed == "":
+        is_tty = False
+        try:
+            is_tty = bool(sys.stdin and sys.stdin.isatty())
+        except (AttributeError, OSError, ValueError):
+            is_tty = False
+        if not is_tty:
+            return Decision(
+                False,
+                "no controlling terminal, so the reserved questions were not "
+                "opened. Re-run interactively at a terminal to confirm "
+                "spending the holdout",
+                argv=argv,
+            )
         return Decision(
             False,
-            "no controlling terminal, so the reserved questions were not "
-            "opened. Pass --force to spend them in writing",
+            "workspace name not typed, so they were not opened",
             argv=argv,
         )
     return Decision(

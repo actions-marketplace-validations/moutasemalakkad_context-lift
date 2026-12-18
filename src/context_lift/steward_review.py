@@ -56,7 +56,7 @@ from .review import (
 
 SCHEMA_VERSION = "1"
 HUMAN_VERIFIED_COLUMN = "human_verified_by"
-VALID_STEWARD_DECISIONS = frozenset({"approve", "wrong_definition", "not_a_question"})
+VALID_STEWARD_DECISIONS = frozenset({"approve", "wrong_definition", "not_a_question", "neither"})
 
 # Exact CSP allowing self-contained offline styling and decision export while
 # blocking all network, external script, image, font, and frame egress.
@@ -3503,10 +3503,15 @@ def _ai_precheck_info(row: dict[str, str]) -> tuple[str, str]:
     return f"AI pre-check{model_tag}: {verdict}{reason_tag} (not human sign-off)", "ai-draft"
 
 
+def _is_person_source(source: str | None) -> bool:
+    s = (source or "").strip().lower()
+    return s == PERSON_SOURCE or s.endswith(f":{PERSON_SOURCE}")
+
+
 def _steward_sql_tampered(row: dict[str, str]) -> bool:
     """Return True if a human-reviewed row carries a stored sql_sha256 that does
     not match its current gold_sql."""
-    if (row.get("source") or "").strip() != PERSON_SOURCE:
+    if not _is_person_source(row.get("source")):
         return False
     stored = (row.get("sql_sha256") or "").strip()
     if not stored:
@@ -3521,7 +3526,7 @@ def _human_signoff_info(row: dict[str, str]) -> tuple[str, str, str]:
     approval badge on rejected rows)."""
     source = (row.get("source") or "").strip()
     verifier = (row.get(HUMAN_VERIFIED_COLUMN) or "").strip()
-    if source != PERSON_SOURCE:
+    if not _is_person_source(source):
         return "Human sign-off: pending", "human-pending", ""
     if _steward_sql_tampered(row):
         return "Human sign-off: pending (SQL changed)", "human-pending", ""
@@ -3530,7 +3535,9 @@ def _human_signoff_info(row: dict[str, str]) -> tuple[str, str, str]:
     who = f" (by {verifier})" if verifier else ""
     if keep in YES or keep in ("approve", "approved"):
         return f"Human decision: Approved{who}", "human-approved", "approve"
-    if keep in NO or keep in ("wrong_definition", "not_a_question", "reject", "rejected"):
+    if keep in NO or keep in ("wrong_definition", "not_a_question", "neither", "reject", "rejected"):
+        if reason == "neither" or keep == "neither":
+            return f"Human decision: Neither{who}", "human-neither", "neither"
         if reason == "not_a_question" or keep == "not_a_question":
             return f"Human decision: Not a business question{who}", "human-not-a-question", "not_a_question"
         if reason in ("does_not_match", "wrong_definition") or keep == "wrong_definition":
@@ -3622,7 +3629,7 @@ def _render_card(
     raw_verifier = (row.get(HUMAN_VERIFIED_COLUMN) or "").strip()
     initial_verifier = (
         raw_verifier
-        if ((row.get("source") or "").strip() == PERSON_SOURCE and not sql_tampered)
+        if (_is_person_source(row.get("source")) and not sql_tampered)
         else ""
     )
     tamper_banner = (
@@ -3674,6 +3681,7 @@ def _render_card(
         f"      {_radio('approve', 'Approve: matches business definition')}\n"
         f"      {_radio('wrong_definition', 'Wrong definition: explain business rule below')}\n"
         f"      {_radio('not_a_question', 'Not a business question')}\n"
+        f"      {_radio('neither', 'Neither answer is right')}\n"
         f"    </div>\n"
         f"    <label class=\"note-label\">\n"
         f"      <span>Business note <span class=\"note-hint\">(required when Wrong definition is selected)</span></span>\n"
@@ -3863,7 +3871,8 @@ button.warn-confirm-btn:hover { opacity: 0.92; }
 .human-approved { background: var(--approved-bg); color: var(--approved-ink); border: 1px solid #86efac; }
 .human-wrong-definition,
 .human-rejected { background: var(--rejected-bg); color: var(--rejected-ink); border: 1px solid #fca5a5; }
-.human-not-a-question { background: var(--notq-bg); color: var(--notq-ink); border: 1px solid #cbd5e1; }
+.human-not-a-question,
+.human-neither { background: var(--notq-bg); color: var(--notq-ink); border: 1px solid #cbd5e1; }
 h2.question { margin: 4px 0 14px; font-size: 1.15rem; }
 .section-label {
   font-size: 0.76rem;
@@ -4008,7 +4017,7 @@ _STEWARD_JS = """
     var whoSuffix = whoName ? ' (by ' + whoName + ')' : '';
     badge.classList.remove(
       'human-pending', 'human-approved', 'human-wrong-definition',
-      'human-not-a-question', 'human-rejected'
+      'human-not-a-question', 'human-neither', 'human-rejected'
     );
     if (dec === 'approve') {
       badge.classList.add('human-approved');
@@ -4019,6 +4028,9 @@ _STEWARD_JS = """
     } else if (dec === 'not_a_question') {
       badge.classList.add('human-not-a-question');
       badge.textContent = 'Human decision: Not a business question' + whoSuffix;
+    } else if (dec === 'neither') {
+      badge.classList.add('human-neither');
+      badge.textContent = 'Human decision: Neither' + whoSuffix;
     } else {
       badge.classList.add('human-pending');
       badge.textContent = 'Human sign-off: pending';
@@ -4644,7 +4656,7 @@ def import_steward_decisions(
             columns.append(required)
     columns = ordered_columns(columns)
 
-    updated = approved = wrong_def = not_q = comments_added = 0
+    updated = approved = wrong_def = not_q = neither = comments_added = 0
     unknown_ids: list[str] = []
 
     for entry in items:
@@ -4697,6 +4709,10 @@ def import_steward_decisions(
             row["keep"] = "no"
             row["reason"] = "does_not_match"
             wrong_def += 1
+        elif decision == "neither":
+            row["keep"] = "no"
+            row["reason"] = "neither"
+            neither += 1
         else:
             row["keep"] = "no"
             row["reason"] = "not_a_question"
@@ -4705,7 +4721,11 @@ def import_steward_decisions(
         if note:
             row[COMMENT_COLUMN] = note
             comments_added += 1
-        row["source"] = PERSON_SOURCE
+        prev_source = (row.get("source") or "").strip()
+        if prev_source.lower().startswith("xray-fork"):
+            row["source"] = f"xray-fork:{PERSON_SOURCE}"
+        else:
+            row["source"] = PERSON_SOURCE
         row[HUMAN_VERIFIED_COLUMN] = reviewer
         row["sql_sha256"] = current_hash if raw_sql.strip() else approved_hash
         updated += 1
@@ -4718,6 +4738,7 @@ def import_steward_decisions(
         "approved": approved,
         "wrong_definition": wrong_def,
         "not_a_question": not_q,
+        "neither": neither,
         "comments_added": comments_added,
         "unknown_ids": unknown_ids,
         "sheet_path": str(target),
@@ -4732,7 +4753,7 @@ def _norm_yes_no(value: Any) -> str:
     text = ("" if value is None else str(value)).strip().lower()
     if text in YES or text in ("accept", "approve", "approved"):
         return "yes"
-    if text in NO or text in ("wrong_definition", "not_a_question"):
+    if text in NO or text in ("wrong_definition", "not_a_question", "neither"):
         return "no"
     return ""
 
@@ -4749,7 +4770,7 @@ def compute_human_model_agreement(rows: Sequence[dict[str, Any]]) -> dict[str, A
     """
     human_rows = [
         r for r in rows
-        if str(r.get("source") or "").strip().lower() == PERSON_SOURCE
+        if _is_person_source(r.get("source"))
     ]
     untouched_drafts = sum(
         1 for r in rows

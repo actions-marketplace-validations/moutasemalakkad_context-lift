@@ -80,6 +80,11 @@ Warnings (shown, counted, never acted on):
                       a value the question carries, and a question that names
                       part of the column but not the identifying word. Five
                       cases on one estate, a shape to show rather than a rate
+- TEXT_AGGREGATE      gold runs SUM/AVG/TOTAL on a text column; SQLite
+                      silently coerces text to 0 so the ranking is meaningless
+- TEXT_NUMERIC_SORT   gold runs MAX/MIN/ORDER BY on a text column holding
+                      numeric strings where alphabetical ordering disagrees
+                      with numeric ordering on live data (e.g. '998' vs '1660')
 - MISSING_LITERAL     the question may not give a value the gold filters on.
                       Needs the question text, so it only fires where one is
                       known: `mine` passes the drafted question, and a gold
@@ -117,6 +122,7 @@ DEGENERATE = "DEGENERATE"
 TRUNCATED = "TRUNCATED"
 UNSTABLE = "UNSTABLE"
 TEXT_AGGREGATE = "TEXT_AGGREGATE"
+TEXT_NUMERIC_SORT = "TEXT_NUMERIC_SORT"
 CROSS_PROJECT = "CROSS_PROJECT"
 WHOLE_ROW = "WHOLE_ROW"
 LIMIT_NO_ORDER = "LIMIT_NO_ORDER"
@@ -1598,6 +1604,324 @@ def _text_aggregates(gold_sql: str, executor: "Executor") -> list[str]:
             text_columns.append(column)
     return text_columns
 
+
+_SORT_SINGLE_IDENT = r"""(?:`([^`]+)`|"([^"]+)"|\[([^\]]+)\]|([A-Za-z_]\w*))"""
+_SORT_BARE_OR_QUAL_RE = re.compile(
+    rf"^(?:{_SORT_SINGLE_IDENT}\s*\.\s*)?{_SORT_SINGLE_IDENT}$"
+)
+_SORT_TABLE_SCAN_RE = re.compile(
+    r"""\b(?:FROM|JOIN)\s+(?:`([^`]+)`|"([^"]+)"|\[([^\]]+)\]|([A-Za-z_][\w$.-]*))"""
+    r"""(?:\s+(?:AS\s+)?(?:`([^`]+)`|"([^"]+)"|\[([^\]]+)\]|([A-Za-z_]\w*)))?""",
+    re.IGNORECASE,
+)
+_SORT_MAX_MIN_RE = re.compile(r"\b(MAX|MIN)\s*\(", re.IGNORECASE)
+_SORT_ORDER_BY_RE = re.compile(r"\bORDER\s+BY\b", re.IGNORECASE)
+_SORT_ORDER_STOP_RE = re.compile(
+    r"[()]|;|\b(?:LIMIT|OFFSET|FETCH|UNION|EXCEPT|INTERSECT|FOR|WINDOW)\b",
+    re.IGNORECASE,
+)
+_SORT_TAIL_MOD_RE = re.compile(
+    r"(?:\s+(?:COLLATE\s+\w+|ASC|DESC|NULLS\s+(?:FIRST|LAST)))+\s*$",
+    re.IGNORECASE,
+)
+_ISO_DATE_LIKE_RE = re.compile(
+    r"^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?(?:[T\s]\d{1,2}:\d{2}(?::\d{2})?)?"
+)
+_ZERO_PADDED_CODE_RE = re.compile(r"^[+-]?0\d+$")
+_NUMERIC_TEXT_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d+)?|\.\d+)$")
+_SORT_SELECT_ALIAS_RE = re.compile(
+    r"^(?P<expr>.+?)\s+(?:AS\s+)?(?:`(?P<a1>[^`]+)`|\"(?P<a2>[^\"]+)\"|(?P<a3>[A-Za-z_]\w*))\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _extract_sort_col_ref(expr: str) -> tuple[str | None, str] | None:
+    """Return `(qualifier_or_None, column)` if `expr` is strictly a bare or
+    table-qualified column identifier (rejecting CAST, arithmetic, aggregates)."""
+    m = _SORT_BARE_OR_QUAL_RE.fullmatch((expr or "").strip())
+    if not m:
+        return None
+    qual = m.group(1) or m.group(2) or m.group(3) or m.group(4)
+    col = m.group(5) or m.group(6) or m.group(7) or m.group(8)
+    if not col:
+        return None
+    return (qual, col)
+
+
+def _split_depth0_commas(text: str) -> list[str]:
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(text):
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            parts.append(text[start:idx].strip())
+            start = idx + 1
+    tail = text[start:].strip()
+    if tail:
+        parts.append(tail)
+    return parts
+
+
+def _numeric_text_order_mismatch(values: Sequence[Any], op: str) -> tuple[str, str, str] | None:
+    """Inspect sampled values from a column and return `(kind, text_val, numeric_val)`
+    when >= 50% of non-empty values are numeric strings (excluding ISO dates and
+    zero-padded codes) and alphabetical ordering disagrees with numeric ordering."""
+    non_empty = [
+        v for v in values
+        if v is not None and not (isinstance(v, str) and not v.strip())
+    ]
+    if len(non_empty) < 2:
+        return None
+    str_vals = [v.strip() for v in non_empty if isinstance(v, str)]
+    if len(str_vals) * 2 < len(non_empty):
+        return None
+
+    numeric_pairs: list[tuple[str, float]] = []
+    zero_padded = 0
+    for s in str_vals:
+        if _ISO_DATE_LIKE_RE.match(s):
+            continue
+        if _ZERO_PADDED_CODE_RE.match(s):
+            zero_padded += 1
+            continue
+        if not _NUMERIC_TEXT_RE.match(s):
+            continue
+        try:
+            num = float(s)
+        except ValueError:
+            continue
+        if num != num or num in (float("inf"), float("-inf")):
+            continue
+        numeric_pairs.append((s, num))
+
+    if zero_padded > 0 and zero_padded * 5 >= len(non_empty):
+        return None
+    if len(numeric_pairs) < 2 or len(numeric_pairs) * 2 < len(non_empty):
+        return None
+
+    distinct: dict[str, float] = {}
+    for s, num in numeric_pairs:
+        distinct.setdefault(s, num)
+    if len(distinct) < 2:
+        return None
+
+    items = list(distinct.items())
+    by_alpha = sorted(items, key=lambda kv: kv[0])
+    by_num = sorted(items, key=lambda kv: (kv[1], kv[0]))
+    if [kv[1] for kv in by_alpha] == [kv[1] for kv in by_num]:
+        return None
+
+    alpha_min_s, alpha_min_n = by_alpha[0]
+    alpha_max_s, alpha_max_n = by_alpha[-1]
+    num_min_s, num_min_n = by_num[0]
+    num_max_s, num_max_n = by_num[-1]
+
+    if op == "MAX":
+        if alpha_max_n != num_max_n:
+            return ("max", alpha_max_s, num_max_s)
+        return None
+    if op == "MIN":
+        if alpha_min_n != num_min_n:
+            return ("min", alpha_min_s, num_min_s)
+        return None
+
+    if op == "ORDER_BY_DESC":
+        if alpha_max_n != num_max_n:
+            return ("max", alpha_max_s, num_max_s)
+        if alpha_min_n != num_min_n:
+            return ("min", alpha_min_s, num_min_s)
+    else:
+        if alpha_min_n != num_min_n:
+            return ("min", alpha_min_s, num_min_s)
+        if alpha_max_n != num_max_n:
+            return ("max", alpha_max_s, num_max_s)
+
+    for idx in range(len(by_alpha) - 1):
+        s1, n1 = by_alpha[idx]
+        s2, n2 = by_alpha[idx + 1]
+        if n1 > n2:
+            return ("order", s1, s2)
+    return None
+
+
+def _table_column_lookup(executor: "Executor", dialect: str, table: str) -> dict[str, str]:
+    """Return `{col_lower: actual_col_name}` for `table` via read-only metadata."""
+    bare = table.split(".")[-1].strip('`"[]')
+    if dialect == "sqlite":
+        quoted = "'" + bare.replace("'", "''") + "'"
+        res = executor.execute(f"SELECT name FROM pragma_table_info({quoted})")
+        if res.ok and res.rows:
+            out: dict[str, str] = {}
+            for row in res.rows:
+                cname = str(row["name"] if isinstance(row, Mapping) else _row_cells(row)[0])
+                out[cname.lower()] = cname
+            return out
+        return {}
+    if dialect == "duckdb":
+        quoted = "'" + bare.replace("'", "''") + "'"
+        res = executor.execute(
+            "SELECT column_name FROM information_schema.columns "
+            f"WHERE LOWER(table_name) = LOWER({quoted})"
+        )
+        if res.ok and res.rows:
+            out = {}
+            for row in res.rows:
+                cname = str(row["column_name"] if isinstance(row, Mapping) else _row_cells(row)[0])
+                out[cname.lower()] = cname
+            return out
+    return {}
+
+
+def _text_numeric_sorts(gold_sql: str, executor: "Executor") -> list[str]:
+    """Columns where MAX()/MIN()/ORDER BY sorts numeric strings alphabetically.
+
+    Checks bare and table-qualified column references (excluding CAST,
+    arithmetic, aggregates, ISO dates, and zero-padded codes) against up to
+    2000 live rows on SQLite and DuckDB.
+    """
+    dialect = _executor_dialect(executor)
+    if dialect not in ("sqlite", "duckdb"):
+        return []
+    cleaned = _strip_comments_and_mask_strings(gold_sql or "")
+    if not cleaned:
+        return []
+
+    cte_names = {name.lower() for name, _ in cte_bodies(gold_sql)}
+    tables: list[str] = []
+    alias_map: dict[str, str] = {}
+    for m in _SORT_TABLE_SCAN_RE.finditer(cleaned):
+        tbl = (m.group(1) or m.group(2) or m.group(3) or m.group(4) or "").strip()
+        if not tbl or tbl.lower() in cte_names:
+            continue
+        if tbl not in tables:
+            tables.append(tbl)
+        alias_map[tbl.lower()] = tbl
+        if "." in tbl:
+            alias_map[tbl.rsplit(".", 1)[-1].lower()] = tbl
+        alias = m.group(5) or m.group(6) or m.group(7) or m.group(8)
+        if alias and alias.lower() not in _NON_ALIAS_WORDS:
+            alias_map[alias.lower()] = tbl
+    if not tables:
+        return []
+
+    shadowed_aliases: set[str] = set()
+    select_items, _ = outermost_select(gold_sql)
+    for item in select_items:
+        am = _SORT_SELECT_ALIAS_RE.match(item.strip())
+        if not am:
+            continue
+        expr = am.group("expr").strip()
+        alias = (am.group("a1") or am.group("a2") or am.group("a3") or "").lower()
+        if alias and alias not in _NON_ALIAS_WORDS and _extract_sort_col_ref(expr) is None:
+            shadowed_aliases.add(alias)
+
+    candidates: list[tuple[str | None, str, str]] = []
+    for m in _SORT_MAX_MIN_RE.finditer(cleaned):
+        fn_name = m.group(1).upper()
+        close = _balanced_paren_end(cleaned, m.end() - 1)
+        if close <= m.end():
+            continue
+        inner = re.sub(r"^\s*DISTINCT\s+", "", cleaned[m.end():close].strip(), flags=re.I)
+        ref = _extract_sort_col_ref(inner)
+        if ref is not None:
+            candidates.append((ref[0], ref[1], fn_name))
+
+    for m in _SORT_ORDER_BY_RE.finditer(cleaned):
+        depth = 0
+        stop = len(cleaned)
+        for piece in _SORT_ORDER_STOP_RE.finditer(cleaned, m.end()):
+            tok = piece.group(0)
+            if tok == "(":
+                depth += 1
+            elif tok == ")":
+                if depth == 0:
+                    stop = piece.start()
+                    break
+                depth -= 1
+            elif depth == 0:
+                stop = piece.start()
+                break
+        clause = cleaned[m.end():stop]
+        for item in _split_depth0_commas(clause):
+            if not item:
+                continue
+            is_desc = bool(re.search(r"\bDESC\b(?:\s+NULLS\s+(?:FIRST|LAST))?\s*$", item, re.I))
+            expr = _SORT_TAIL_MOD_RE.sub("", item).strip()
+            ref = _extract_sort_col_ref(expr)
+            if ref is None:
+                continue
+            if ref[0] is None and ref[1].lower() in shadowed_aliases:
+                continue
+            candidates.append((ref[0], ref[1], "ORDER_BY_DESC" if is_desc else "ORDER_BY_ASC"))
+
+    if not candidates:
+        return []
+
+    table_cols_cache: dict[str, dict[str, str]] = {}
+    sample_cache: dict[tuple[str, str], list[Any]] = {}
+    findings: list[str] = []
+    seen_hits: set[tuple[str, str]] = set()
+
+    for qual, col, op in candidates:
+        if qual is not None:
+            target = alias_map.get(qual.lower())
+            search_tables = [target] if target else []
+        else:
+            search_tables = list(tables)
+
+        for tbl in search_tables:
+            if tbl not in table_cols_cache:
+                table_cols_cache[tbl] = _table_column_lookup(executor, dialect, tbl)
+            col_map = table_cols_cache[tbl]
+            actual_col = col_map.get(col.lower())
+            if actual_col is None:
+                continue
+            key = (tbl, actual_col)
+            if key in seen_hits:
+                break
+            if key not in sample_cache:
+                tbl_q = ".".join(
+                    '"' + part.strip('`"[]').replace('"', '""') + '"'
+                    for part in tbl.split(".")
+                )
+                col_q = '"' + actual_col.replace('"', '""') + '"'
+                probe = executor.execute(
+                    f"SELECT {col_q} FROM {tbl_q} WHERE {col_q} IS NOT NULL LIMIT 2000"
+                )
+                if not probe.ok:
+                    sample_cache[key] = []
+                else:
+                    vals: list[Any] = []
+                    for row in _result_rows(probe):
+                        if isinstance(row, Mapping):
+                            vals.append(next(iter(row.values()), None))
+                        else:
+                            cells = _row_cells(row)
+                            vals.append(cells[0] if cells else None)
+                    sample_cache[key] = vals
+            mismatch = _numeric_text_order_mismatch(sample_cache[key], op)
+            if mismatch is not None:
+                kind, text_val, num_val = mismatch
+                seen_hits.add(key)
+                if kind == "max":
+                    findings.append(
+                        f"{actual_col} (alphabetical max '{text_val}' vs numeric max '{num_val}')"
+                    )
+                elif kind == "min":
+                    findings.append(
+                        f"{actual_col} (alphabetical min '{text_val}' vs numeric min '{num_val}')"
+                    )
+                else:
+                    findings.append(
+                        f"{actual_col} ('{text_val}' sorts before '{num_val}' alphabetically)"
+                    )
+            break
+    return findings
+
 _PLACEHOLDER_RE = re.compile(r"\b(TODO|FIXME|PLACEHOLDER|XXX)\b", re.IGNORECASE)
 
 # Two runs disagreeing on rows means the gold is non-deterministic. EMPTY_BOTH
@@ -1937,6 +2261,15 @@ def gate_one(
         defects.append(TEXT_AGGREGATE)
         notes.append("sums or averages a text column (" + ", ".join(text_columns)
                      + "); SQLite treats text as 0, so the ranking is meaningless")
+
+    text_sort_columns = _text_numeric_sorts(gold_sql, executor)
+    if text_sort_columns:
+        defects.append(TEXT_NUMERIC_SORT)
+        notes.append(
+            "sorts or aggregates numeric text alphabetically ("
+            + ", ".join(text_sort_columns)
+            + "); CAST the column to a number before MAX/MIN/ORDER BY"
+        )
 
     if check_stability:
         second = executor.execute(gold_sql)

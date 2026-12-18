@@ -5,7 +5,7 @@ Global options accepted before or after any command:
 - `--workspace DIR`: record argv, input hashes, output copies, and stdout under `DIR/runs/` and update `DIR/index.json` (also read from `CONTEXTLIFT_WORKSPACE`).
 - `--json`: emit one JSON document on stdout.
 - `--trust-config`: explicitly opt in to executing `runner.command` or `clarifier_cmd` declared inside `contextlift.yaml`.
-- `-V`, `--version`, `--help`, `--help-all`: print version, list the 8 core verbs, or list all 61 verbs grouped by stage.
+- `-V`, `--version`, `--help`, `--help-all`: print version, list the 8 core verbs, or list all 62 verbs grouped by stage.
 
 ## Core verbs (`contextlift --help`)
 
@@ -15,7 +15,7 @@ Eight verbs complete one end-to-end measurement:
 |:--|:--|
 | `demo` | Run an offline 30-second end-to-end measurement on SQLite with canned predictions and zero API keys. |
 | `doctor` | Check installed extras (`postgres`, `snowflake`, `databricks`, `bigquery`, `duckdb`, `yaml`, `lookml`), credentials, and explain refusals (`--explain`). |
-| `gate` | Audit a gold answer key against 16 defect classes and 4 warnings; save `golds_clean.csv` (`--clean-out`). |
+| `gate` | Audit a gold answer key against 17 defect classes (including `TEXT_NUMERIC_SORT`) and 4 warnings; save `golds_clean.csv` (`--clean-out`). |
 | `split` | Create a deterministic hash-based `curate.csv` / `holdout.csv` split and ID lists. |
 | `lint` | Refuse written context defects, live enum mismatches (`--db`, `--db-role`), and cross-layer conflicts (`--dbt`, `--snowflake-semantic`, `--ossie`, `--lookml`) at `$0`. |
 | `round` | Run a paired control-vs-treatment evaluation with pre-flight power/leak/lint gates, sealed holdout tracking, merge policy enforcement, and signed `attestation.json` (`--dry-run` previews gates without spend; `--positive-control` allows intentional gold-SQL replay). |
@@ -42,7 +42,8 @@ Eight verbs complete one end-to-end measurement:
 | Verb | Purpose |
 |:--|:--|
 | `init` | Detect local SQLite/DuckDB/dbt assets, introspect starter `spec/schema/*.json`, and write `contextlift.yaml`. |
-| `review` | Prepare a review sheet, run optional cross-family `--draft` triage, render offline Steward HTML (`--html`), import SQL-hash-verified `decisions.json`, and compile `golds.csv`. |
+| `xray` | Scan a database read-only (0 LLM calls) for live SQL traps (`NUMBER STORED AS TEXT`, `FAN-OUT JOIN`, `ORPHAN JOIN`, `CASE / DEAD ENUM`, `CROSS-LAYER CONFLICT`) and write Steward-ready `xray/forks.csv`. |
+| `review` | Prepare a review sheet, run optional cross-family `--draft` triage, render offline Steward HTML (`--html`), import SQL-hash-verified `decisions.json`, compile `golds.csv`, or run blinded changed-answer adjudication (`--diff`, `--floor`, `--verdict`). |
 | `ingest-failures` | Convert production agent failure JSONL into a PII-redacted `review.csv` (merges without clobbering existing rows unless `--force`). |
 | `draft-rules` | Draft business rules from one triage failure bucket, citing its curate questions. |
 | `rewrite-questions` | Redraft natural-language question wording for existing golds without touching the warehouse. |

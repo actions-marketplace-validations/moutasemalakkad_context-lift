@@ -123,6 +123,8 @@ class RoundResult:
     # checks has to say so wherever it travels.
     lint_refusals: list[dict] = field(default_factory=list)
     allow_lint_refusals: bool = False
+    replayed_csv: bool = False
+    trap_set_golds: int = 0
 
     def gap(self) -> tuple[float, float, float] | None:
         """The generalization gap in points, with its interval: point, low, high.
@@ -196,7 +198,16 @@ class RoundResult:
 
     def lines(self) -> list[str]:
         """The round as a person reads it: the verdict, the safety, then why."""
-        out = [f"verdict: {self.verdict.word}", f"  {self.verdict.reason}"]
+        verdict_line = f"verdict: {self.verdict.word}"
+        if self.replayed_csv:
+            verdict_line += "  (replayed CSV predictions, no model run)"
+        out = [verdict_line, f"  {self.verdict.reason}"]
+        if self.trap_set_golds > 0:
+            out.append(
+                f"  scope: {self.trap_set_golds} gold(s) came from xray-fork "
+                "(trap-set lift, not workload lift: this measures known schema "
+                "traps, not representative production traffic)"
+            )
         # The safety line prints even when the word is INVALID, because a gate
         # failing says the LIFT cannot be trusted and says nothing about
         # whether answers that were right became wrong. Those are different
@@ -695,7 +706,9 @@ def run(golds: list[Gold], control: Arm, treatment: Arm, ask, executor,
         allow_answer_key: bool = False,
         lint_report=None,
         allow_lint_refusals: bool = False,
-        holdout_tracked: bool = True) -> RoundResult:
+        holdout_tracked: bool = True,
+        replayed_csv: bool = False,
+        trap_set_golds: int = 0) -> RoundResult:
     """Run one round and return its verdict.
 
     `ask(question_id, question, arm)` returns anything with a `pred_sql`. The
@@ -789,7 +802,8 @@ def run(golds: list[Gold], control: Arm, treatment: Arm, ask, executor,
             verdict=verdict(_empty_report(), gates=[g.as_tuple() for g in gates]),
             gates=gates, curate_ids=curate_ids, holdout_ids=holdout_ids,
             control_arm_id=control.arm_id, treatment_arm_id=treatment.arm_id,
-            k_repeats=k, lint_refusals=lint_refusals, allow_lint_refusals=waived)
+            k_repeats=k, lint_refusals=lint_refusals, allow_lint_refusals=waived,
+            replayed_csv=replayed_csv, trap_set_golds=trap_set_golds)
 
     rows: list[dict] = []
     failure_shapes: dict[str, int] = {}
@@ -923,7 +937,8 @@ def run(golds: list[Gold], control: Arm, treatment: Arm, ask, executor,
         holdout_treatment_report=holdout_treatment_report,
         holdout_scored_ids=holdout_scored_ids,
         control_rate=control_now, checks=checks,
-        lint_refusals=lint_refusals, allow_lint_refusals=waived)
+        lint_refusals=lint_refusals, allow_lint_refusals=waived,
+        replayed_csv=replayed_csv, trap_set_golds=trap_set_golds)
 
 
 def _run_rows(split: str, arm: str, arm_id: str, asked: list[tuple],

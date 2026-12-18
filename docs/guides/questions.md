@@ -4,6 +4,14 @@ You do not need to hand-write 100 SQL queries from scratch to measure context li
 
 ## 1. Collect candidate questions
 
+### From live database traps (`xray`, 0 LLM calls)
+
+```sh
+contextlift xray --db warehouse.duckdb
+```
+
+`xray` runs four read-only detectors (`NUMBER STORED AS TEXT`, `FAN-OUT JOIN`, `ORPHAN JOIN`, `CASE / DEAD ENUM`, plus `CROSS-LAYER CONFLICT` when 2+ semantic layers are passed) and writes Steward-ready `xray/forks.csv` (`source="xray-fork"`). Pass `--golds golds.csv` to audit which discovered traps hit existing gold queries. Rounds scored over `xray-fork` golds print a `trap-set lift, not workload lift` disclosure so schema-trap checks are never mistaken for production workload lift.
+
 ### From a folder of saved SQL queries
 
 ```sh
@@ -54,6 +62,17 @@ contextlift review --sheet review/review.csv --out golds.csv
 
 `review --out golds.csv` refuses while any row remains undecided. When no human steward is available on day one, `review --draft --sheet review/review.csv --model ...` drafts accept/reject recommendations from a different model family than the agent under test; every downstream verdict then prints a visible caveat until a person audits those rows.
 
+### Blinded changed-answer adjudication (zero upfront gold SQL)
+
+When you already have baseline and candidate predictions (`ctrl.csv` and `treat.csv`) and no gold set yet, judge only the questions whose live execution outputs changed:
+
+```sh
+contextlift review --diff ctrl.csv treat.csv --db warehouse.duckdb --floor ctrl_rerun.csv --out diff_review --html
+contextlift review --sheet diff_review/diff.csv --import-decisions decisions.json --verdict
+```
+
+`review --diff` executes both arms read-only (supporting a single DB URI or a directory of per-`db_id` SQLite/DuckDB files), filters to changed answers via symmetric `compare()`, and deterministically blinds Option A vs Option B in `diff.csv` and `steward_review.html` (zero arm labels) while storing the unblinding map in hidden `.diff_key.json`. `--verdict` unblinds decisions, routes `"neither"` (or rejecting both options) to `needs_gold.csv`, saves approved winning SQL to `golds_exhaust.csv`, refuses undecided or double-approved pairs, and computes the exact paired lift, 95% Tango CI, exact McNemar p-value, and safety badge labeled `ADJUDICATED` without estimating absolute accuracy.
+
 ## 3. Audit the answer key (`gate` and `estate-shape`)
 
 ```sh
@@ -62,7 +81,7 @@ contextlift estate-shape golds_clean.csv
 contextlift resolvable-lift --n 40
 ```
 
-`gate` checks every query against 16 defect classes (`EXEC_FAIL`, `ZERO_ROWS`, `WHOLE_ROW`, `DEGENERATE`, `NON_SELECT`, `TIMEOUT`, `UNSTABLE`, `LIMIT_NO_ORDER`, `TEXT_AGGREGATE`, `PLACEHOLDER_COMMENT`, etc.) and 4 warnings. A non-zero exit code means defects were flagged; `golds_clean.csv` holds the clean subset.
+`gate` checks every query against 17 defect classes (`EXEC_FAIL`, `ZERO_ROWS`, `WHOLE_ROW`, `DEGENERATE`, `NON_SELECT`, `TIMEOUT`, `UNSTABLE`, `LIMIT_NO_ORDER`, `TEXT_AGGREGATE`, `TEXT_NUMERIC_SORT`, `PLACEHOLDER_COMMENT`, etc.) and 4 warnings. A non-zero exit code means defects were flagged; `golds_clean.csv` holds the clean subset.
 
 ## 4. Split and lock the holdout
 

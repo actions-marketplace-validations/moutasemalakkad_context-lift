@@ -2142,6 +2142,13 @@ def lint_cross_layer(
         executor = make_executor(db, db_role=db_role)
     if db and executor is not None:
         _verify_lint_db_accessible(db, executor)
+    if executor is None:
+        live_skip = (
+            "invalid enum literal: no database (--db) was given, so rule "
+            "enum literals were not checked against live column values"
+        )
+        if live_skip not in combined_report.skipped:
+            combined_report.skipped.append(live_skip)
 
     for layer_name, sem_model in layers:
         for bad_path, bad_err in (getattr(sem_model, "unreadable", ()) or ()):

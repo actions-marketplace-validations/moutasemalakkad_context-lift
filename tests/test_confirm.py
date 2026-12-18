@@ -82,11 +82,14 @@ def test_a_second_holdout_read_needs_the_workspace_name():
     assert not confirm_holdout_read("acme", 1, ask=typed("Acme")).allowed
 
 
-def test_a_second_holdout_read_with_no_terminal_refuses():
+def test_a_second_holdout_read_with_no_terminal_refuses(monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO(""))
     decision = confirm_holdout_read("acme", 1, ask=typed(""))
 
     assert not decision.allowed
-    assert "no controlling terminal" in decision.reason and "--force" in decision.reason
+    assert "no controlling terminal" in decision.reason
+    assert "--force" not in decision.reason
+    assert "interactively at a terminal" in decision.reason
 
 
 def test_force_spends_the_holdout_and_says_it_is_no_longer_a_holdout():

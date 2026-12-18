@@ -91,7 +91,7 @@ inputs:
     required: false
     default: "duckdb,yaml"
   version:
-    description: "Optional contextlift PyPI version; defaults to the action tag version when pinned (e.g. @v0.3.2) or latest."
+    description: "Optional contextlift PyPI version; defaults to the action tag version when pinned (e.g. @v0.4.0) or latest."
     required: false
     default: ""
   post-comment:

@@ -9,8 +9,10 @@ contextlift measures whether written business context (Markdown rules, dbt Metri
 - Zero-install offline demo: `uvx contextlift demo`
 - Install with local DuckDB + YAML: `pip install "contextlift[duckdb,yaml]"`
 - Optional cloud warehouse extras: `[postgres]`, `[snowflake]`, `[databricks]`, `[bigquery]`, `[lookml]`
+- Scan live database traps with zero LLM calls: `contextlift xray --db warehouse.duckdb`
 - Bootstrap a workspace + starter schemas: `contextlift init --db warehouse.duckdb --dbt .`
 - Run zero-LLM Cross-Layer Conflict Radar: `contextlift lint --spec spec/ --dbt . --db warehouse.duckdb`
+- Blinded changed-answer adjudication (no upfront gold SQL): `contextlift review --diff ctrl.csv treat.csv --db warehouse.duckdb --html`
 - Ingest production failures into a Steward sheet: `contextlift ingest-failures --input prod.jsonl --out review/review.csv`
 - Run a paired round with signed attestation: `contextlift round --runner openai:gpt-4.1 --budget 5 --out round.json --attestation-out .contextlift/attestation.json`
 - Serve certified context over MCP stdio: `contextlift serve-mcp --spec spec/ --attestation .contextlift/attestation.json --require-signature`
@@ -23,9 +25,9 @@ contextlift measures whether written business context (Markdown rules, dbt Metri
 - [How it works](docs/how-it-works.md): Arm 0d vs Arm 1, sealed holdout firewall, McNemar/Tango stats, all 7 verdicts, safety badges, pre-flight gates, and empirical results (`#results`)
 - [CI setup](docs/guides/ci.md): End-to-end dbt + GitHub Actions workflow, reusable workflow, pre-commit hooks, merge policy gates, HMAC attestations, and OpenTelemetry export
 - [Warehouses, agents, semantic layers, and MCP](docs/guides/connect.md): DuckDB, SQLite, BigQuery, beta Postgres/Snowflake/Databricks, OpenAI/Anthropic/Gemini/Ollama/vLLM, custom CLI runners, CSV replay, Conflict Radar, `compile`, and Claude Code / Cursor MCP config
-- [Building a gold set](docs/guides/questions.md): `init --sql-dir`, `mine`, `ingest-failures`, offline Business Steward review packs, `gate`, `split`, and curate-only `suggest`
+- [Building a gold set](docs/guides/questions.md): `xray`, blinded `review --diff`/`--verdict`, `init --sql-dir`, `mine`, `ingest-failures`, offline Business Steward review packs, `gate` (17 defect classes), `split`, and curate-only `suggest`
 - [Extending contextlift](docs/guides/extending.md): Structural Python protocols for custom `Executor` and `Runner` classes and `--runner MODULE:ATTR`
-- [CLI reference](docs/reference/cli.md): 8 core verbs, all 61 verbs grouped by stage, and refusal decoder
+- [CLI reference](docs/reference/cli.md): 8 core verbs, all 62 verbs grouped by stage, and refusal decoder
 - [File formats](docs/reference/formats.md): `spec/`, CSV schemas, `contextlift.yaml`, `attestation.json`, and `.contextlift/` layout
 - [Security](docs/security.md): Fail-closed read-only SQL rails, SSRF guard, config RCE guard, stdio-only MCP, PII redaction, and HMAC-SHA256 trust model
 

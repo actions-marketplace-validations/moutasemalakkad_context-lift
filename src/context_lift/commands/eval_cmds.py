@@ -1025,8 +1025,14 @@ def _cmd_round(args: argparse.Namespace) -> int:
         set_data_projects(args.data_projects.split(","))
 
     _require_file(args.golds, "the gold set CSV (--golds)")
+    with open(args.golds, newline="", encoding="utf-8") as _gold_handle:
+        _gold_rows = list(csv.DictReader(_gold_handle))
     golds = [Gold(row["id"], row["question"], row["gold_sql"])
-             for row in csv.DictReader(open(args.golds, newline=""))]
+             for row in _gold_rows]
+    trap_set_golds = sum(
+        1 for row in _gold_rows
+        if str(row.get("source") or "").strip().lower().startswith("xray-fork")
+    )
     if not golds:
         print(f"{args.golds} has no rows")
         return 2
@@ -1196,8 +1202,31 @@ def _cmd_round(args: argparse.Namespace) -> int:
     print("")
     print(gate_summary(gates))
     if any(not g.passed for g in gates):
+        failed_gate = next(g for g in gates if not g.passed)
+        if getattr(args, "json", False):
+            args._json_extra = {
+                "verdict": {
+                    "word": "INVALID",
+                    "reason": f"the {failed_gate.name} gate failed: {failed_gate.detail}",
+                    "p_value": None,
+                    "lift_points": None,
+                    "ci_low_points": None,
+                    "ci_high_points": None,
+                    "safety": None,
+                    "fixed": 0,
+                    "broke": 0,
+                    "broke_ids": [],
+                    "n_curate": len(golds) - len(holdout_ids),
+                    "n_holdout": len(holdout_ids),
+                    "replayed_csv": bool(args.predictions_control and args.predictions_treatment),
+                    "trap_set_golds": trap_set_golds,
+                    "control_arm_id": control.arm_id,
+                    "treatment_arm_id": treatment.arm_id,
+                }
+            }
         return 2
 
+    replayed_csv = False
     if args.predictions_control or args.predictions_treatment:
         # Predictions somebody else's agent produced. Everything after this is
         # the same round: the same gates, the same sealed split, the same
@@ -1214,6 +1243,7 @@ def _cmd_round(args: argparse.Namespace) -> int:
         print("")
         print(runner.coverage([g.id for g in golds]))
         runner_kind = "csv"
+        replayed_csv = True
     else:
         runner = _make_runner(args, "the round's chat calls")
         runner_kind = (
@@ -1384,7 +1414,9 @@ def _cmd_round(args: argparse.Namespace) -> int:
                      allow_answer_key=bool(getattr(args, "positive_control", False)),
                      lint_report=lint_report,
                      allow_lint_refusals=allow_lint,
-                     holdout_tracked=bool(ledger_path is not None))
+                     holdout_tracked=bool(ledger_path is not None),
+                     replayed_csv=replayed_csv,
+                     trap_set_golds=trap_set_golds)
     except BudgetExceeded as exc:
         print(f"round stopped: {exc}")
         return 2
@@ -1614,6 +1646,8 @@ def _cmd_round(args: argparse.Namespace) -> int:
                 # own checks says so in the file that carries it.
                 "lint": {"allow_lint_refusals": result.allow_lint_refusals,
                          "refusals": result.lint_refusals},
+                "replayed_csv": result.replayed_csv,
+                "trap_set_golds": result.trap_set_golds,
             },
             "pareto": round_pareto,
             "gates": [list(g.as_tuple()) for g in result.gates],
@@ -1747,6 +1781,43 @@ def _cmd_round(args: argparse.Namespace) -> int:
             for v in pol.get("violations") or []:
                 print(f"  - {v}")
 
+    if getattr(args, "json", False):
+        h_ci_extra = (
+            result.holdout.lift_interval()
+            if result.holdout is not None and result.holdout.n_defended > 0
+            else None
+        )
+        s_extra = result.safety
+        args._json_extra = {
+            "verdict": {
+                "word": result.verdict.word,
+                "reason": result.verdict.reason,
+                "p_value": result.verdict.p_value,
+                "lift_points": (
+                    round(result.holdout.lift * 100.0, 4)
+                    if result.holdout is not None else None
+                ),
+                "ci_low_points": (
+                    round(h_ci_extra[0] * 100.0, 4)
+                    if h_ci_extra is not None else None
+                ),
+                "ci_high_points": (
+                    round(h_ci_extra[1] * 100.0, 4)
+                    if h_ci_extra is not None else None
+                ),
+                "safety": s_extra.word if s_extra is not None else None,
+                "fixed": s_extra.fixed if s_extra is not None else 0,
+                "broke": s_extra.broke if s_extra is not None else 0,
+                "broke_ids": list(s_extra.broke_ids) if s_extra is not None else [],
+                "n_curate": len(result.curate_ids),
+                "n_holdout": len(result.holdout_ids),
+                "replayed_csv": result.replayed_csv,
+                "trap_set_golds": result.trap_set_golds,
+                "control_arm_id": result.control_arm_id,
+                "treatment_arm_id": result.treatment_arm_id,
+            }
+        }
+
     if result.verdict.word == "INVALID":
         return 2
     if policy_failed:
@@ -1813,8 +1884,10 @@ def _cmd_classes(args: argparse.Namespace) -> int:
     executor = _executor_for(args, args.row_cap)
 
     _require_file(args.golds, "the gold set CSV (--golds)")
+    with open(args.golds, newline="", encoding="utf-8") as _gold_handle:
+        _gold_rows = list(csv.DictReader(_gold_handle))
     golds = [Gold(row["id"], row["question"], row["gold_sql"])
-             for row in csv.DictReader(open(args.golds, newline=""))]
+             for row in _gold_rows]
     working_ids, _held = split_golds([g.id for g in golds],
                                      args.holdout_share, args.seed)
     subset = [g for g in golds if g.id in set(working_ids)]
@@ -2762,11 +2835,40 @@ def _cmd_lint(args: argparse.Namespace) -> int:
 
     db_role = getattr(args, "db_role", None)
     db_arg = getattr(args, "db", None)
+    auto_detected_db = False
+    if not db_arg and not has_spec and getattr(args, "dbt", None):
+        dbt_path = pathlib.Path(args.dbt)
+        dbt_dir = dbt_path if dbt_path.is_dir() else dbt_path.parent
+        if dbt_dir.is_dir():
+            from ..init_cmd import _detect_local_db
+
+            detected = _detect_local_db(dbt_dir)
+            if detected:
+                if detected.startswith("duckdb://"):
+                    rel = detected[len("duckdb://"):]
+                    db_arg = f"duckdb://{(dbt_dir / rel).resolve()}"
+                elif detected.startswith("sqlite:///"):
+                    rel = detected[len("sqlite:///"):]
+                    db_arg = str((dbt_dir / rel).resolve())
+                else:
+                    db_arg = str((dbt_dir / detected).resolve())
+                auto_detected_db = True
     try:
         if db_arg:
             from ..lint import _verify_lint_db_accessible
             _verify_lint_db_accessible(db_arg, None)
-        executor = _executor_for(args, None) if db_arg else None
+        if auto_detected_db:
+            prev_db = getattr(args, "db", None)
+            args.db = db_arg
+            try:
+                executor = _executor_for(args, None)
+            except (ModuleNotFoundError, ImportError, SystemExit):
+                executor = None
+                db_arg = None
+            finally:
+                args.db = prev_db
+        else:
+            executor = _executor_for(args, None) if db_arg else None
         if layers:
             report = lint_cross_layer(
                 layers,
@@ -2786,6 +2888,13 @@ def _cmd_lint(args: argparse.Namespace) -> int:
             )
         else:
             report = lint(spec, gold_sql)
+        if executor is None:
+            live_skip = (
+                "invalid enum literal: no database (--db) was given, so rule "
+                "enum literals were not checked against live column values"
+            )
+            if live_skip not in report.skipped:
+                report.skipped.append(live_skip)
     except (FileNotFoundError, RuntimeError) as exc:
         from ..workspace import redact_uri_secrets
         print(f"lint refused: {redact_uri_secrets(str(exc))}", file=sys.stderr)
