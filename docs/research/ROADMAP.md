@@ -41,7 +41,9 @@ distinctive thing it has.
 
 If you want these numbers inside a tool you already run, open an issue naming
 the output you want to read. Reading a file out is a much smaller change than
-an adapter, and that request is welcome.
+an adapter, and that request is welcome. Thin wedges for standard test runners
+(such as `packages/pytest-sql-eval`) live outside core as separate wheels so
+`contextlift` itself stays a zero-dependency core.
 
 **A `knowledge.yaml` schema.** Proposed and closed. The convention already IS
 the schema — rules files are concatenated in filename order and the more

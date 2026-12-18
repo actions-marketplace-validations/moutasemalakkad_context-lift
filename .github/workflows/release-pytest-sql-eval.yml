@@ -1,0 +1,95 @@
+name: release-pytest-sql-eval
+
+# Publishes `pytest-sql-eval` to PyPI independently of core `contextlift` releases.
+# Triggered only on `pytest-sql-eval-v*` tags (e.g. `pytest-sql-eval-v0.1.0`), or
+# manually via workflow_dispatch for a dry-run build and verification pass.
+on:
+  push:
+    tags: ["pytest-sql-eval-v*"]
+  workflow_dispatch:
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+
+      - name: verify tag matches package version
+        if: startsWith(github.ref, 'refs/tags/pytest-sql-eval-v')
+        run: |
+          python3 - <<'PY'
+          import os, pathlib, re
+
+          tagged = os.environ["GITHUB_REF"].removeprefix("refs/tags/pytest-sql-eval-v")
+          pkg = pathlib.Path("packages/pytest-sql-eval")
+          py = (pkg / "pyproject.toml").read_text(encoding="utf-8")
+          m_py = re.search(r'^version\s*=\s*"([^"]+)"', py, re.M)
+          init_py = (pkg / "src/pytest_sql_eval/__init__.py").read_text(encoding="utf-8")
+          m_init = re.search(r'^__version__\s*=\s*"([^"]+)"', init_py, re.M)
+          ver_py = m_py.group(1) if m_py else None
+          ver_init = m_init.group(1) if m_init else None
+          if ver_py != tagged or ver_init != tagged:
+              raise SystemExit(
+                  f"FAIL: tag={tagged} pyproject={ver_py} __init__={ver_init}"
+              )
+          print(f"OK: tag matches pytest-sql-eval {tagged}")
+          PY
+
+      - name: test plugin against local contextlift
+        run: |
+          uv venv .venv-plugin
+          uv pip install --python .venv-plugin/bin/python pytest duckdb -e . -e packages/pytest-sql-eval
+          .venv-plugin/bin/pytest -q packages/pytest-sql-eval/tests
+
+      - name: build and validate wheel + sdist
+        run: |
+          uv build --out-dir dist-pytest-sql-eval packages/pytest-sql-eval
+          uvx twine check dist-pytest-sql-eval/*
+          python3 - <<'PY'
+          import pathlib, tarfile, zipfile
+
+          dist = pathlib.Path("dist-pytest-sql-eval")
+          sdists = sorted(dist.glob("*.tar.gz"))
+          wheels = sorted(dist.glob("*.whl"))
+          assert len(sdists) == 1 and len(wheels) == 1, (sdists, wheels)
+          with zipfile.ZipFile(wheels[0]) as zf:
+              meta_names = [n for n in zf.namelist() if n.endswith(".dist-info/METADATA")]
+              meta = zf.read(meta_names[0]).decode("utf-8")
+              assert "Metadata-Version: 2.4" in meta
+              ep_names = [n for n in zf.namelist() if n.endswith(".dist-info/entry_points.txt")]
+              assert ep_names, "missing pytest11 entry_points.txt"
+              ep = zf.read(ep_names[0]).decode("utf-8")
+              assert "pytest11" in ep and "pytest_sql_eval.plugin" in ep
+          print("OK: wheel and pytest11 entry point verified")
+          PY
+
+      - name: smoke-test built wheel in a clean venv
+        run: |
+          uv build --out-dir dist-contextlift .
+          uv venv /tmp/plugin-wheel-venv
+          uv pip install --python /tmp/plugin-wheel-venv/bin/python pytest duckdb dist-contextlift/*.whl dist-pytest-sql-eval/*.whl
+          /tmp/plugin-wheel-venv/bin/pytest --help | grep -q -- "--sql-db"
+          /tmp/plugin-wheel-venv/bin/pytest -q packages/pytest-sql-eval/tests
+
+      - name: publish pytest-sql-eval to PyPI
+        if: startsWith(github.ref, 'refs/tags/pytest-sql-eval-v')
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-pytest-sql-eval/
+
+      - name: create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/pytest-sql-eval-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            echo "GitHub Release ${GITHUB_REF_NAME} already exists"
+          else
+            gh release create "${GITHUB_REF_NAME}" --generate-notes
+          fi

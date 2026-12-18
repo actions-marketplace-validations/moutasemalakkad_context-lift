@@ -146,3 +146,17 @@ jobs:
           tests/test_v031_hardening.py
           tests/test_v031_rc3_hardening.py
           tests/test_v031_rc4_polish.py
+
+  pytest-sql-eval:
+    runs-on: ubuntu-latest
+    env:
+      UV_PYTHON: "3.10"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: install and test pytest-sql-eval plugin
+        run: |
+          uv venv .venv-plugin
+          uv pip install --python .venv-plugin/bin/python pytest duckdb -e . -e packages/pytest-sql-eval
+          .venv-plugin/bin/pytest --help | grep -q -- "--sql-db"
+          .venv-plugin/bin/pytest -q packages/pytest-sql-eval/tests
