@@ -1,0 +1,70 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pytest-sql-eval"
+version = "0.1.0"
+description = "Execution-accurate pytest plugin for SQL agents: result-set comparison, read-only SQL guard, 17-class gold auditing, and paired McNemar regression gating."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Moutasem Akkad", email = "moutasemalakkad@gmail.com" }]
+maintainers = [{ name = "Moutasem Akkad", email = "moutasemalakkad@gmail.com" }]
+keywords = [
+    "pytest",
+    "pytest-plugin",
+    "text-to-sql",
+    "sql-evaluation",
+    "sql-testing",
+    "llm-evaluation",
+    "ai-agents",
+    "duckdb",
+    "sqlite",
+    "contextlift",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Framework :: Pytest",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Database",
+    "Topic :: Software Development :: Testing",
+]
+dependencies = [
+    "pytest>=7.4",
+    "contextlift>=0.4.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/moutasemalakkad/context-lift/tree/main/packages/pytest-sql-eval"
+Documentation = "https://moutasemalakkad.github.io/context-lift/"
+Repository = "https://github.com/moutasemalakkad/context-lift"
+Issues = "https://github.com/moutasemalakkad/context-lift/issues"
+
+[project.entry-points.pytest11]
+sql_eval = "pytest_sql_eval.plugin"
+
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"
+include = [
+    "/src",
+    "/tests",
+    "/pyproject.toml",
+    "/README.md",
+    "/LICENSE",
+]
+
+[tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4"
+packages = ["src/pytest_sql_eval"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
