@@ -58,6 +58,7 @@ examples-thelook:  ## rebuild the thelook worked-example bank from the working q
 # person who has to know the order is a person the tool has failed.
 test: | .venv ## run the fast test suite (pure stdlib + fakes, no cloud)
 	uv run --no-project pytest -q
+	PYTHONPATH=packages/pytest-sql-eval/src:src uv run --no-project pytest -q packages/pytest-sql-eval/tests
 
 .venv:
 	$(MAKE) install

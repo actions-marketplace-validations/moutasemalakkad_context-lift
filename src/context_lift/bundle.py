@@ -179,7 +179,10 @@ def _retrieval_of(workspace: pathlib.Path, manifest: dict,
     ids = list(predictions[0]) if predictions else []
     counts = (manifest.get("telemetry") or {}).get("retrieval")
     if not (isinstance(counts, dict) and {"served", "nothing"} <= set(counts)):
-        mapping = json.loads((workspace / "runs" / manifest["run_id"] / record["copy"]).read_text(encoding="utf-8"))
+        try:
+            mapping = json.loads(_safe_run_copy(workspace, manifest["run_id"], record["copy"]).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
         served = sum(1 for qid in ids if mapping.get(qid))
         counts = {"served": served, "nothing": len(ids) - served}
     return {"input_sha256": record["sha256"], "path": record["path"],
@@ -324,7 +327,7 @@ def _round_context_info(workspace: pathlib.Path, index: dict, cand_arm: dict) ->
         if out_rec.get("copy"):
             try:
                 out_data = json.loads(
-                    (workspace / "runs" / matched_run["run_id"] / out_rec["copy"]).read_text(encoding="utf-8")
+                    _safe_run_copy(workspace, matched_run["run_id"], out_rec["copy"]).read_text(encoding="utf-8")
                 )
             except (OSError, ValueError):
                 out_data = {}
@@ -519,7 +522,7 @@ def holdout_readings(workspace: pathlib.Path, index: dict) -> list[dict]:
         data = None
         if record.get("copy"):
             try:
-                data = json.loads((workspace / "runs" / run["run_id"] / record["copy"]).read_text(encoding="utf-8"))
+                data = json.loads(_safe_run_copy(workspace, run["run_id"], record["copy"]).read_text(encoding="utf-8"))
             except (OSError, ValueError):
                 data = None
         if data and run["command"] == "ablate":
@@ -583,8 +586,7 @@ def _context_notes(workspace: pathlib.Path, index: dict) -> dict[str, str]:
             version = (manifest.get("outputs", {}).get("version_out") or [{}])[0]
             if version.get("copy"):
                 try:
-                    note = str(json.loads((workspace / "runs" / run["run_id"]
-                                           / version["copy"]).read_text(encoding="utf-8")).get("note") or "").strip()
+                    note = str(json.loads(_safe_run_copy(workspace, run["run_id"], version["copy"]).read_text(encoding="utf-8")).get("note") or "").strip()
                 except (OSError, ValueError, AttributeError):
                     note = ""
         if record.get("sha256") and note:
@@ -672,7 +674,7 @@ def _routing_accuracy(workspace: pathlib.Path, index: dict) -> list[dict]:
         if not record.get("copy"):
             continue
         try:
-            report = load_report(workspace / "runs" / run["run_id"] / record["copy"])
+            report = load_report(_safe_run_copy(workspace, run["run_id"], record["copy"]))
         except (OSError, ValueError, KeyError, TypeError):
             continue
         arm = arms.get(run["arm_id"]) if run.get("arm_id") else None
@@ -708,8 +710,15 @@ def _question_funnel(workspace: pathlib.Path, index: dict, gate: dict | None) ->
         return None, None
 
     def rows_of(run_id: str, copy: str) -> list[dict]:
-        with open(workspace / "runs" / run_id / copy, newline="") as handle:
-            return list(csv.DictReader(handle))
+        try:
+            safe_path = _safe_run_copy(workspace, run_id, copy)
+        except ValueError:
+            return []
+        try:
+            with open(safe_path, newline="", encoding="utf-8") as handle:
+                return list(csv.DictReader(handle))
+        except OSError:
+            return []
 
     mined = None
     run, manifest = newest("mine", lambda m: bool((m.get("outputs", {}).get("out") or [{}])[0].get("copy")))
@@ -735,7 +744,10 @@ def _question_funnel(workspace: pathlib.Path, index: dict, gate: dict | None) ->
             record = (manifest.get("outputs", {}).get(flag) or [{}])[0]
             if not record.get("copy"):
                 return 0
-            return len((workspace / "runs" / run["run_id"] / record["copy"]).read_text(encoding="utf-8").split())
+            try:
+                return len(_safe_run_copy(workspace, run["run_id"], record["copy"]).read_text(encoding="utf-8").split())
+            except (OSError, ValueError):
+                return 0
         split = {"run_id": run["run_id"], "curate": count("out_curate"), "holdout": count("out_holdout")}
     return {"mined": mined, "reviewed": reviewed,
             "gate": {"run_id": gate["run_id"], "n": gate["n"], "flagged": gate["flagged"]} if gate else None,
@@ -1373,6 +1385,17 @@ _PAGE = string.Template("""<!doctype html>
   ul.changes{list-style:none;padding-left:0} ul.changes li{margin:0 0 10px}
   .pill{display:inline-block;border-radius:999px;padding:1px 8px;font-size:11.5px;font-weight:600}
   .pill.broke{background:#FBEDEB;color:#B93327} .pill.fixed{background:#EAF6EF;color:#147A45}
+  @media (prefers-color-scheme: dark){
+    body{background:#111317;color:#E6E8EC}
+    .eyebrow,.dim,.grey,.band-label,.band-intro,.card .k,th{color:#9BA3B0}
+    .band{border-top-color:#3A4150}
+    .green{color:#3FD184} .red{color:#F9756B} .amber{color:#F2B84B}
+    code,pre{background:#1B1F27;border-color:#2C3340;color:#E6E8EC}
+    .verdict,.fig,.card,.caveats,table,details.forensic{background:#161A22;border-color:#2C3340}
+    th,td{border-bottom-color:#2C3340}
+    summary{color:#7FB0FF} summary h2{color:#E6E8EC}
+    .pill.broke{background:#3A1B1C;color:#F9756B} .pill.fixed{background:#143022;color:#3FD184}
+  }
   .pill.unstable{background:#FBF3E4;color:#78350F} .pill.wrong,.pill.right{background:#F3F3F0;color:#5F5F5A}
   .pill.key{background:#FBF3E4;color:#78350F;font-weight:500}
   footer{margin-top:40px;font-size:12.5px;color:#5F5F5A;max-width:760px}
@@ -1806,7 +1829,7 @@ def _funnel_html(funnel: dict) -> str:
 def _spend_html(spend: dict) -> str:
     return (f"<div><b>{_e(spend['text'])}</b> over {spend['runs_with_spend']} run(s) that recorded "
             f"a cost: model calls ${spend['model_usd']:.4f}, warehouse scans ${spend['warehouse_usd']:.4f}. "
-            "<span class='dim'>Summed from each run's telemetry; an agent run through --backend "
+            "<span class='dim'>Summed from each run's telemetry; an agent run through --runner "
             "command carries its own cost.</span></div>")
 
 
@@ -1934,15 +1957,15 @@ def _holdout_badge(verdict: dict, on_holdout: bool) -> tuple[str, str, str]:
                 return ("red", "Reserved: INVALID",
                         f"The {n} reserved questions failed a round check and are not publishable evidence.")
             return (badge_cls, f"Reserved: {hr['lift_text']}",
-                    f"The {n} reserved questions were read once: {hr['without_text']} to "
-                    f"{hr['with_text']} ({hr['lift_text']}). This is the headline number to report.")
+                    f"The {n} reserved questions were read once: {_e(hr['without_text'])} to "
+                    f"{_e(hr['with_text'])} ({_e(hr['lift_text'])}). This is the headline number to report.")
         return ("amber", "Training score",
                 f"Measured on the working questions. The {n} reserved questions were read once; "
                 "that reading, in the steward view, is the number to report.")
     if hr:
         return ("red", f"Read {_times(looks)}",
-                f"The {n} reserved questions ({hr['without_text']} to {hr['with_text']}, "
-                f"{hr['lift_text']}) were read {_times(looks)}, so no honest test is left. "
+                f"The {n} reserved questions ({_e(hr['without_text'])} to {_e(hr['with_text'])}, "
+                f"{_e(hr['lift_text'])}) were read {_times(looks)}, so no honest test is left. "
                 "Reserve new questions.")
     return ("red", "Training score",
             f"Measured on the working questions, and the {n} reserved questions were read "
@@ -2479,7 +2502,7 @@ def _render_who(cand: dict) -> tuple[str, bool]:
     if backend == "command":
         return (
             f"agent: {cand.get('runner_version') or 'no --runner-version given'} "
-            "(your own runner, via --backend command)",
+            "(your own runner, via --runner command)",
             True,
         )
     if backend in _OFFLINE_BACKENDS:

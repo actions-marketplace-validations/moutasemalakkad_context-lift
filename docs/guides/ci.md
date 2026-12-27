@@ -24,7 +24,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: moutasemalakkad/context-lift@v0.4.0
+      - uses: moutasemalakkad/context-lift@v0.4.1
         with:
           spec-dir: spec/
           dbt-dir: dbt/
@@ -49,7 +49,7 @@ Call `.github/workflows/contextlift-pr-gate.yml` across multiple domain reposito
 ```yaml
 jobs:
   gate:
-    uses: moutasemalakkad/context-lift/.github/workflows/contextlift-pr-gate.yml@v0.4.0
+    uses: moutasemalakkad/context-lift/.github/workflows/contextlift-pr-gate.yml@v0.4.1
     with:
       spec-dir: spec/
       dbt-dir: dbt/
@@ -80,7 +80,7 @@ Catch broken enum literals, conflicting definitions, defective golds, and leaked
 ```yaml
 repos:
   - repo: https://github.com/moutasemalakkad/context-lift
-    rev: v0.4.0
+    rev: v0.4.1
     hooks:
       - id: contextlift-lint
         args: ["--spec", "spec/", "--dbt", "dbt/"]

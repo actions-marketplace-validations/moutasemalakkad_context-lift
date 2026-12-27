@@ -1521,6 +1521,9 @@ def _build_parser(show_all: bool = False) -> argparse.ArgumentParser:
         "--sign-key", default=None, metavar="SECRET",
         help="optional HMAC-SHA256 signing key for attestation.json (or set CONTEXTLIFT_SIGN_KEY)")
     round_p.add_argument(
+        "--key-id", default=None, metavar="ID",
+        help="optional HMAC signing key identifier for rotation via CONTEXTLIFT_VERIFY_KEYS (default: $CONTEXTLIFT_KEY_ID or 'default')")
+    round_p.add_argument(
         "--otel-out", default=None, metavar="FILE",
         help="write OpenTelemetry OTLP-compatible JSON metrics and spans here")
     round_p.add_argument(

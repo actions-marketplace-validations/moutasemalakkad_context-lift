@@ -10,7 +10,7 @@ No API key, no cloud account, and no optional dependencies required:
 uvx contextlift demo
 ```
 
-The demo builds a small SQLite database in a temporary directory, runs canned baseline and context predictions as real SQL, applies the paired McNemar test, writes a static `verdict.html`, and prints three follow-up commands you can paste straight into your terminal.
+The demo builds a small SQLite database and self-contained workspace in a temporary directory, runs canned baseline and context predictions as real SQL, applies the paired McNemar test, and prints three follow-up commands (`gate`, offline `round`, and `next`) you can paste straight into your terminal.
 
 ![Three-beat terminal demo showing lint, round with attestation, and serve-mcp](assets/demo.gif)
 
@@ -73,9 +73,10 @@ Audit the gold set and create a sealed split (directly copy-pasteable):
 ```sh
 contextlift gate --db warehouse.duckdb --golds golds.csv --timeout 60 --clean-out golds_clean.csv
 contextlift split --golds golds_clean.csv \
-  --out-curate-csv curate.csv --out-holdout-csv holdout.csv \
-  --out-curate curate_ids.txt --out-holdout holdout_ids.txt
+  --out-curate-csv curate.csv --out-holdout-csv holdout.csv
 ```
+
+With `contextlift.yaml` from `init` (which sets `workspace: .contextlift`), `split` records the working and held-out IDs in `.contextlift/` so `round` picks them up automatically. Pass `--out-curate curate_ids.txt --out-holdout holdout_ids.txt` (and forward `--curate-ids` / `--holdout-ids` to `round`) if you are not using a workspace.
 
 `gate` checks every gold statement against 17 defect classes (including `EXEC_FAIL`, `ZERO_ROWS`, `WHOLE_ROW`, `DEGENERATE`, `TEXT_NUMERIC_SORT`, and `TIMEOUT`) and 4 warnings (`MISSING_LITERAL`, `MISSING_ORDER`, `MISSING_PROJECTION`, `LITERAL_ON_WRONG_COLUMN`).
 
@@ -110,7 +111,7 @@ contextlift pr-summary --report round.json
 Serve the verified spec directly to Claude Code, Cursor, or any MCP client over local stdio JSON-RPC 2.0:
 
 ```sh
-contextlift serve-mcp --spec spec/ --attestation .contextlift/attestation.json --require-signature
+contextlift serve-mcp --spec spec/ --attestation .contextlift/attestation.json --require-signature --require-certified
 ```
 
 `get_attestation_status` verifies the shared-key HMAC-SHA256 signature (not asymmetric PKI) and spec SHA-256 hash binding, returning `certified: true` only when the attestation is signed, valid, matches the live `spec/`, achieved `REAL GAIN`, and passed every merge policy (note there is no built-in absolute accuracy floor beyond your declared `policy:`).

@@ -245,15 +245,23 @@ def _resolve_and_validate_host(
     for info in infos:
         sockaddr = info[4]
         if not sockaddr:
-            continue
+            raise ValueError(
+                f"refusing base_url {url!r}: DNS lookup returned empty sockaddr for {host!r} (SSRF protection)"
+            )
         raw_ip = str(sockaddr[0]).split("%", 1)[0]
         try:
             resolved_ip = ipaddress.ip_address(raw_ip)
-        except ValueError:
-            continue
+        except ValueError as exc:
+            raise ValueError(
+                f"refusing base_url {url!r}: DNS lookup returned unparseable address {raw_ip!r} for {host!r} (SSRF protection)"
+            ) from exc
         _validate_ip_address(resolved_ip, url, allow_loopback=False)
         validated_ips.append(str(resolved_ip))
-    return validated_ips[0] if validated_ips else None
+    if not validated_ips:
+        raise ValueError(
+            f"refusing base_url {url!r}: DNS lookup returned no valid IP addresses for {host!r} (SSRF protection)"
+        )
+    return validated_ips[0]
 
 
 def _is_loopback_host(host: str) -> bool:
@@ -293,12 +301,17 @@ def _validate_base_url(
     if scheme not in ("http", "https") or not parsed.netloc:
         raise ValueError(f"invalid base_url {url!r}: expected http:// or https:// URL with host")
 
+    if parsed.username is not None or parsed.password is not None:
+        raise ValueError(
+            f"refusing base_url {url!r}: embedded URL credentials (userinfo) are not allowed"
+        )
+
     host = (parsed.hostname or "").strip().lower().rstrip(".")
     if not host:
         raise ValueError(f"invalid base_url {url!r}: missing hostname")
 
     if not allow_private_endpoint:
-        if host in _BLOCKED_METADATA_HOSTS or host.endswith(".internal"):
+        if host in _BLOCKED_METADATA_HOSTS or host.endswith((".internal", ".metadata.goog")):
             raise ValueError(
                 f"refusing base_url {url!r}: cloud metadata / internal host {host!r} is blocked by default; "
                 "pass --allow-private-endpoint (allow_private_endpoint=True) only for trusted private proxies"
@@ -496,6 +509,17 @@ class _HttpJsonRunnerBase:
             )
         rates = _price_for_model(self.model)
         if rates is None:
+            parsed_url = urllib.parse.urlparse(self.base_url)
+            if _is_loopback_host(parsed_url.hostname or ""):
+                return CostSheet(
+                    calls=calls,
+                    minutes_at_quota=round(calls * 0.05, 1),
+                    usd_estimate=0.0,
+                    basis=(
+                        f"local loopback endpoint ({self.name}, $0.00/call default; "
+                        "pass --usd-per-call to override); warehouse SQL execution is billed separately"
+                    ),
+                )
             return CostSheet(
                 calls=calls,
                 minutes_at_quota=round(calls * 0.05, 1),

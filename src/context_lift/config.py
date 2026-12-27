@@ -16,9 +16,11 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import math
 import os
 import pathlib
 import re
+import stat
 import sys
 from typing import Any
 
@@ -113,13 +115,25 @@ _FLOAT_RE = re.compile(r"^[+-]?(?:[0-9][0-9_]*\.[0-9_]*(?:[eE][+-]?[0-9]+)?|[0-9
 
 
 def find_project_config(start_dir: str | pathlib.Path | None = None) -> pathlib.Path | None:
-    """Walk upward from `start_dir` (default CWD) looking for `contextlift.yaml`."""
+    """Walk upward from `start_dir` (default CWD) looking for `contextlift.yaml`.
+
+    Stops at `.git` boundaries and refuses symlinked config files whose target
+    escapes the searched directory tree.
+    """
     current = pathlib.Path(start_dir).resolve() if start_dir is not None else pathlib.Path.cwd().resolve()
     if current.is_file():
         current = current.parent
     for directory in (current, *current.parents):
+        dir_resolved = directory.resolve()
         for name in CONFIG_FILENAMES:
             candidate = directory / name
+            if candidate.is_symlink():
+                try:
+                    resolved = candidate.resolve()
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(dir_resolved):
+                    continue
             if candidate.is_file():
                 return candidate
         if (directory / ".git").exists():
@@ -433,10 +447,15 @@ def _load_yaml_text(text: str, *, use_pyyaml: bool | None = None) -> Any:
                 raw = yaml.load(text, Loader=_StrictLoader)
             except yaml.YAMLError as exc:
                 raise ValueError(f"invalid YAML syntax: {exc}") from exc
+            except RecursionError as exc:
+                raise ValueError("invalid YAML syntax: maximum nesting depth exceeded") from exc
             if raw is None:
                 return {}
             return raw
-    return _parse_simple_yaml(text)
+    try:
+        return _parse_simple_yaml(text)
+    except RecursionError as exc:
+        raise ValueError("invalid YAML syntax: maximum nesting depth exceeded") from exc
 
 
 def _normalize_config(raw: dict[str, Any]) -> dict[str, Any]:
@@ -467,19 +486,38 @@ def _normalize_config(raw: dict[str, Any]) -> dict[str, Any]:
         runner = out["runner"]
         if isinstance(runner, str):
             out["runner"] = {"backend": runner}
-        elif not isinstance(runner, dict):
+        elif isinstance(runner, dict):
+            for rk in ("backend", "runner"):
+                if rk in runner and runner[rk] is not None and not isinstance(runner[rk], str):
+                    raise ValueError(
+                        f"config 'runner.{rk}' must be a string, got {type(runner[rk]).__name__}"
+                    )
+        else:
             raise ValueError(f"config 'runner' must be a mapping or string, got {type(runner).__name__}")
 
     for int_key in ("reps", "k", "row_cap"):
         if int_key in out and out[int_key] is not None:
-            if isinstance(out[int_key], bool) or not isinstance(out[int_key], int):
-                raise ValueError(f"config {int_key!r} must be an integer, got {out[int_key]!r}")
+            val = out[int_key]
+            if isinstance(val, bool) or not isinstance(val, int) or val < 1:
+                raise ValueError(f"config {int_key!r} must be a positive integer, got {val!r}")
 
     for num_key in ("budget_usd", "timeout", "target_lift", "holdout_share"):
         if num_key in out and out[num_key] is not None:
-            if isinstance(out[num_key], bool) or not isinstance(out[num_key], (int, float)):
-                raise ValueError(f"config {num_key!r} must be a number, got {out[num_key]!r}")
-            out[num_key] = float(out[num_key])
+            val = out[num_key]
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                raise ValueError(f"config {num_key!r} must be a number, got {val!r}")
+            fval = float(val)
+            if not math.isfinite(fval):
+                raise ValueError(f"config {num_key!r} must be a finite number, got {val!r}")
+            if num_key == "budget_usd" and fval < 0.0:
+                raise ValueError(f"config 'budget_usd' must be non-negative, got {val!r}")
+            if num_key == "timeout" and fval <= 0.0:
+                raise ValueError(f"config 'timeout' must be > 0, got {val!r}")
+            if num_key == "target_lift" and (fval <= 0.0 or fval > 100.0):
+                raise ValueError(f"config 'target_lift' must be in (0, 100], got {val!r}")
+            if num_key == "holdout_share" and not (0.0 < fval < 1.0):
+                raise ValueError(f"config 'holdout_share' must be strictly between 0 and 1, got {val!r}")
+            out[num_key] = fval
 
     if "policy" in out and out["policy"] is not None:
         if not isinstance(out["policy"], dict):
@@ -535,6 +573,11 @@ def load_project_config(
         target = pathlib.Path(path)
         if not target.is_file():
             raise FileNotFoundError(f"project config not found: {target}")
+    st = target.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"project config {target} must be a regular file")
+    if st.st_size > MAX_CONFIG_BYTES:
+        raise ValueError(f"project config exceeds {MAX_CONFIG_BYTES:,} byte limit")
     text = target.read_text(encoding="utf-8")
     raw = _load_yaml_text(text, use_pyyaml=use_pyyaml)
     if raw is None:
@@ -682,6 +725,20 @@ def apply_config_defaults(
                 f"refusing to load untrusted runner {arg_name!r} ({value!r}) from contextlift.yaml; "
                 "custom plugins (MODULE:ATTR) and 'command' require --trust-config or explicit CLI --runner / --backend"
             )
+        if arg_name == "max_bytes" and not trust_config:
+            from .backends_db import DEFAULT_MAX_BYTES
+            from .executor import parse_bytes
+
+            try:
+                configured_bytes = parse_bytes(str(value))
+            except ValueError as exc:
+                raise SystemExit(f"invalid max_bytes {value!r} in contextlift.yaml: {exc}") from None
+            if configured_bytes > DEFAULT_MAX_BYTES:
+                raise SystemExit(
+                    f"refusing to raise max_bytes ({value!r}) above {DEFAULT_MAX_BYTES:,} bytes "
+                    "from untrusted contextlift.yaml; pass --max-bytes explicitly on the CLI "
+                    "or pass --trust-config after inspecting contextlift.yaml"
+                )
         has_yes_flag = bool(args.get("yes") if is_dict else getattr(args, "yes", False))
         if (
             arg_name == "budget"

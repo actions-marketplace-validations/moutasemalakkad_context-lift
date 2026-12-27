@@ -2052,7 +2052,10 @@ def _row_cells(row: Any) -> tuple[Any, ...]:
 
 
 def _is_degenerate(rows: Any) -> bool:
-    """True if rows is a single 1-column cell holding NULL or exact 0.
+    """True if rows is a single 1-column NULL/0 cell, or a single multi-column
+    row where every cell is NULL/0 and at least one cell is NULL (the SQL
+    signature of empty aggregates such as `SELECT COUNT(*), SUM(val) WHERE 1=0`
+    returning `(0, NULL)`).
 
     Accepts dict rows, positional tuple/list rows, or an ExecResult/ResultSet
     exposing `.positional_rows` or `.rows`.
@@ -2062,9 +2065,11 @@ def _is_degenerate(rows: Any) -> bool:
     if len(rows) != 1:
         return False
     cells = _row_cells(rows[0])
-    if len(cells) != 1:
+    if not cells:
         return False
-    return _is_trivial_cell(cells[0])
+    if len(cells) == 1:
+        return _is_trivial_cell(cells[0])
+    return any(cell is None for cell in cells) and all(_is_trivial_cell(cell) for cell in cells)
 
 
 def _failure_class(error: str | None) -> tuple[str, str]:

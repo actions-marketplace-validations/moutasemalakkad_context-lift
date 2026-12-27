@@ -22,6 +22,21 @@ on:
         required: false
         type: string
         default: ""
+      snowflake-semantic:
+        description: "Optional path to a Snowflake Semantic View YAML or JSON file"
+        required: false
+        type: string
+        default: ""
+      ossie-dir:
+        description: "Optional path to an Apache Ossie directory or YAML file"
+        required: false
+        type: string
+        default: ""
+      lookml-dir:
+        description: "Optional path to a LookML repository directory"
+        required: false
+        type: string
+        default: ""
       golds-csv:
         description: "Optional gold set CSV for gate, lint reach checks, and round evaluation"
         required: false
@@ -29,6 +44,21 @@ on:
         default: ""
       db-path:
         description: "Optional database path or URI (SQLite, DuckDB, duckdb://, postgresql://, snowflake://, databricks://, bq://)"
+        required: false
+        type: string
+        default: ""
+      db-role:
+        description: "Optional read-only database role for row-level security enforcement"
+        required: false
+        type: string
+        default: ""
+      predictions-control:
+        description: "Optional offline baseline predictions CSV for contextlift round"
+        required: false
+        type: string
+        default: ""
+      predictions-treatment:
+        description: "Optional offline candidate predictions CSV for contextlift round"
         required: false
         type: string
         default: ""
@@ -72,11 +102,26 @@ on:
         required: false
         type: string
         default: ""
+      attribution-report:
+        description: "Optional path to a precomputed contextlift attribute --json report"
+        required: false
+        type: string
+        default: ""
+      otel-out:
+        description: "Optional output path for OpenTelemetry OTLP JSON export"
+        required: false
+        type: string
+        default: ""
       extras:
         description: "Optional contextlift PyPI extras to install (pass 'none' for pure stdlib)"
         required: false
         type: string
         default: "duckdb,yaml"
+      version:
+        description: "Optional contextlift PyPI version pin (e.g. 0.4.0)"
+        required: false
+        type: string
+        default: ""
       python-version:
         description: "Python version for the gate runner"
         required: false
@@ -101,23 +146,26 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   pr-gate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: ${{ inputs.python-version || '3.12' }}
 
       - name: Install contextlift
         env:
           CL_EXTRAS_RAW: ${{ inputs.extras }}
+          CL_VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
@@ -132,6 +180,14 @@ jobs:
           else
             CL_EXTRAS="duckdb,yaml"
           fi
+          VER_SPEC=""
+          if [ -n "$CL_VERSION" ]; then
+            if ! [[ "$CL_VERSION" =~ ^[0-9]+(\.[0-9]+)*((a|b|rc)[0-9]+)?(\.post[0-9]+)?(\.dev[0-9]+)?$ ]]; then
+              echo "::error::Invalid version input '$CL_VERSION': must be a valid PEP 440 version string." >&2
+              exit 2
+            fi
+            VER_SPEC="==${CL_VERSION}"
+          fi
           if [ -f pyproject.toml ] && grep -q '^name = "contextlift"' pyproject.toml; then
             if [ -n "$CL_EXTRAS" ]; then
               python -m pip install -e ".[$CL_EXTRAS]"
@@ -139,9 +195,9 @@ jobs:
               python -m pip install -e .
             fi
           elif [ -n "$CL_EXTRAS" ]; then
-            python -m pip install "contextlift[$CL_EXTRAS]"
+            python -m pip install "contextlift[$CL_EXTRAS]${VER_SPEC}"
           else
-            python -m pip install contextlift
+            python -m pip install "contextlift${VER_SPEC}"
           fi
 
       - name: Run context lint and Conflict Radar
@@ -149,14 +205,27 @@ jobs:
         env:
           SPEC_DIR: ${{ inputs.spec-dir || 'examples/thelook/spec' }}
           DBT_DIR: ${{ inputs.dbt-dir || '' }}
+          SF_SEMANTIC: ${{ inputs.snowflake-semantic || '' }}
+          OSSIE_DIR: ${{ inputs.ossie-dir || '' }}
+          LOOKML_DIR: ${{ inputs.lookml-dir || '' }}
           GOLDS_CSV: ${{ inputs.golds-csv || '' }}
           DOMAIN: ${{ inputs.domain || '' }}
           DB_PATH: ${{ inputs.db-path || '' }}
+          DB_ROLE: ${{ inputs.db-role || '' }}
         run: |
           mkdir -p .contextlift-ci
           LINT_ARGS=(--spec "$SPEC_DIR" --json)
           if [ -n "$DBT_DIR" ]; then
             LINT_ARGS+=(--dbt "$DBT_DIR")
+          fi
+          if [ -n "$SF_SEMANTIC" ]; then
+            LINT_ARGS+=(--snowflake-semantic "$SF_SEMANTIC")
+          fi
+          if [ -n "$OSSIE_DIR" ]; then
+            LINT_ARGS+=(--ossie "$OSSIE_DIR")
+          fi
+          if [ -n "$LOOKML_DIR" ]; then
+            LINT_ARGS+=(--lookml "$LOOKML_DIR")
           fi
           if [ -n "$GOLDS_CSV" ] && [ -f "$GOLDS_CSV" ]; then
             LINT_ARGS+=(--golds "$GOLDS_CSV")
@@ -166,6 +235,9 @@ jobs:
           fi
           if [ -n "$DB_PATH" ]; then
             LINT_ARGS+=(--db "$DB_PATH")
+          fi
+          if [ -n "$DB_ROLE" ]; then
+            LINT_ARGS+=(--db-role "$DB_ROLE")
           fi
           set +e
           contextlift lint "${LINT_ARGS[@]}" > .contextlift-ci/lint.json
@@ -181,12 +253,16 @@ jobs:
           DOMAIN: ${{ inputs.domain || '' }}
           GOLDS_CSV: ${{ inputs.golds-csv || '' }}
           DB_PATH: ${{ inputs.db-path || '' }}
+          DB_ROLE: ${{ inputs.db-role || '' }}
+          PRED_CTRL: ${{ inputs.predictions-control || '' }}
+          PRED_TREAT: ${{ inputs.predictions-treatment || '' }}
           RUNNER: ${{ inputs.runner || '' }}
           BUDGET: ${{ inputs.budget || '1' }}
           TIMEOUT: ${{ inputs.timeout || '60' }}
           K_REPS: ${{ inputs.k || '1' }}
           MAX_BYTES: ${{ inputs.max-bytes || '' }}
           TARGET_LIFT: ${{ inputs.target-lift || '' }}
+          OTEL_OUT: ${{ inputs.otel-out || '' }}
           SIGN_KEY: ${{ secrets.sign-key || '' }}
           STRICT_REPORT: ${{ inputs.strict-report || '' }}
         run: |
@@ -199,6 +275,9 @@ jobs:
           ROUND_EXIT=0
           if [ -n "$GOLDS_CSV" ] && [ -f "$GOLDS_CSV" ] && [ -n "$DB_PATH" ]; then
             GATE_ARGS=(gate --db "$DB_PATH" --golds "$GOLDS_CSV" --timeout "${TIMEOUT:-60}" --json)
+            if [ -n "$DB_ROLE" ]; then
+              GATE_ARGS+=(--db-role "$DB_ROLE")
+            fi
             if [ -n "$MAX_BYTES" ]; then
               GATE_ARGS+=(--max-bytes "$MAX_BYTES")
             fi
@@ -207,16 +286,31 @@ jobs:
             GATE_EXIT=$?
             set -e
           fi
-          if [ -z "$STRICT_REPORT" ] && [ -n "$RUNNER" ] && [ -n "$GOLDS_CSV" ] && [ -f "$GOLDS_CSV" ] && [ -n "$DB_PATH" ]; then
-            ROUND_ARGS=(--workspace .contextlift-ci/ws round --db "$DB_PATH" --spec "$SPEC_DIR" --golds "$GOLDS_CSV" --runner "$RUNNER" --timeout "${TIMEOUT:-60}" --k "${K_REPS:-1}" --yes --budget "${BUDGET:-1}" --out .contextlift-ci/round.json --attestation-out .contextlift-ci/attestation.json)
+          CAN_RUN_CSV=0
+          if [ -n "$PRED_CTRL" ] && [ -n "$PRED_TREAT" ]; then
+            CAN_RUN_CSV=1
+          fi
+          if [ -z "$STRICT_REPORT" ] && { [ "$CAN_RUN_CSV" -eq 1 ] || [ -n "$RUNNER" ]; } && [ -n "$GOLDS_CSV" ] && [ -f "$GOLDS_CSV" ] && [ -n "$DB_PATH" ]; then
+            ROUND_ARGS=(--workspace .contextlift-ci/ws round --db "$DB_PATH" --spec "$SPEC_DIR" --golds "$GOLDS_CSV" --timeout "${TIMEOUT:-60}" --k "${K_REPS:-1}" --yes --budget "${BUDGET:-1}" --out .contextlift-ci/round.json --attestation-out .contextlift-ci/attestation.json)
+            if [ "$CAN_RUN_CSV" -eq 1 ]; then
+              ROUND_ARGS+=(--predictions-control "$PRED_CTRL" --predictions-treatment "$PRED_TREAT")
+            else
+              ROUND_ARGS+=(--runner "$RUNNER")
+            fi
             if [ -n "$DOMAIN" ]; then
               ROUND_ARGS+=(--domain "$DOMAIN")
+            fi
+            if [ -n "$DB_ROLE" ]; then
+              ROUND_ARGS+=(--db-role "$DB_ROLE")
             fi
             if [ -n "$TARGET_LIFT" ]; then
               ROUND_ARGS+=(--target-lift "$TARGET_LIFT")
             fi
             if [ -n "$MAX_BYTES" ]; then
               ROUND_ARGS+=(--max-bytes "$MAX_BYTES")
+            fi
+            if [ -n "$OTEL_OUT" ]; then
+              ROUND_ARGS+=(--otel-out "$OTEL_OUT")
             fi
             set +e
             if [ -n "$SIGN_KEY" ]; then
@@ -234,6 +328,7 @@ jobs:
         env:
           STRICT_REPORT: ${{ inputs.strict-report || '' }}
           TOLERATE_REPORT: ${{ inputs.tolerate-report || '' }}
+          ATTR_REPORT: ${{ inputs.attribution-report || '' }}
           DOMAIN: ${{ inputs.domain || '' }}
         run: |
           set -euo pipefail
@@ -258,6 +353,9 @@ jobs:
           if [ -n "$TOLERATE_REPORT" ] && [ -f "$TOLERATE_REPORT" ] && is_valid_json "$TOLERATE_REPORT"; then
             SUMMARY_ARGS+=(--tolerate-report "$TOLERATE_REPORT")
           fi
+          if [ -n "$ATTR_REPORT" ] && [ -f "$ATTR_REPORT" ] && is_valid_json "$ATTR_REPORT"; then
+            SUMMARY_ARGS+=(--attribution "$ATTR_REPORT")
+          fi
           if [ -n "$DOMAIN" ]; then
             SUMMARY_ARGS+=(--domain "$DOMAIN")
           fi
@@ -271,7 +369,7 @@ jobs:
 
       - name: Post or update PR summary comment
         if: ${{ github.event_name == 'pull_request' && inputs.post-comment != false }}
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const fs = require('fs');

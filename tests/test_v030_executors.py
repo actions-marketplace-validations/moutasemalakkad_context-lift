@@ -242,7 +242,7 @@ def test_postgres_timeout_error_normalized():
         return _FakeConn(make_cur)
 
     ex = PostgresExecutor("postgresql://localhost/db", timeout_seconds=5, connect_fn=fake_connect)
-    res = ex.execute("SELECT pg_sleep(10)")
+    res = ex.execute("SELECT * FROM large_table")
     assert not res.ok
     assert (res.error or "").startswith("timeout: exceeded 5s")
 

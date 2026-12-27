@@ -99,11 +99,11 @@ inputs:
     required: false
     default: ""
   extras:
-    description: "Optional pip extras to install (e.g. duckdb,yaml or postgres,yaml)."
+    description: "Optional pip extras to install (e.g. duckdb,yaml or postgres,yaml; pass 'none' for pure stdlib)."
     required: false
     default: "duckdb,yaml"
   version:
-    description: "Optional contextlift PyPI version; defaults to the action tag version when pinned (e.g. @v0.4.0) or latest."
+    description: "Optional contextlift PyPI version; defaults to the action tag (e.g. @v0.4.1); set explicitly when SHA-pinned."
     required: false
     default: ""
   post-comment:
@@ -127,14 +127,23 @@ outputs:
     description: "Path to the rendered Markdown PR summary comment."
     value: ".contextlift-ci/pr_summary.md"
   attestation-json:
-    description: "Path to the generated attestation.json if a round executed."
-    value: "${{ inputs.attestation-out }}"
+    description: "Path to the generated attestation.json if a round executed, else empty."
+    value: "${{ steps.run_ci.outputs.attestation_json }}"
+  gate-json:
+    description: "Path to the generated gate.json if gate executed, else empty."
+    value: "${{ steps.run_ci.outputs.gate_json }}"
+  round-json:
+    description: "Path to the generated round.json if a round executed, else empty."
+    value: "${{ steps.run_ci.outputs.round_json }}"
+  failed:
+    description: "Set to '1' if lint, gate, or round failed policy checks, else '0'."
+    value: "${{ steps.run_ci.outputs.failed }}"
 
 runs:
   using: "composite"
   steps:
     - name: Set up Python
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
       with:
         python-version: "3.12"
 
@@ -291,6 +300,21 @@ runs:
         fi
 
         echo "failed=${FAILED}" >> "$GITHUB_OUTPUT"
+        if [ -n "$ATTEST_OUT" ] && [ -f "$ATTEST_OUT" ]; then
+          echo "attestation_json=${ATTEST_OUT}" >> "$GITHUB_OUTPUT"
+        else
+          echo "attestation_json=" >> "$GITHUB_OUTPUT"
+        fi
+        if [ -f .contextlift-ci/gate.json ]; then
+          echo "gate_json=.contextlift-ci/gate.json" >> "$GITHUB_OUTPUT"
+        else
+          echo "gate_json=" >> "$GITHUB_OUTPUT"
+        fi
+        if [ -f .contextlift-ci/round.json ]; then
+          echo "round_json=.contextlift-ci/round.json" >> "$GITHUB_OUTPUT"
+        else
+          echo "round_json=" >> "$GITHUB_OUTPUT"
+        fi
         cat .contextlift-ci/pr_summary.md >> "$GITHUB_STEP_SUMMARY"
 
     - name: Post or update PR comment

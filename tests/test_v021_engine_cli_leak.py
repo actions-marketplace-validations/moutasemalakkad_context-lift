@@ -489,7 +489,7 @@ def test_round_offline_csv_does_not_stamp_latest_ga_model(tmp_path, capsys):
     round_out = tmp_path / "round.json"
 
     capsys.readouterr()
-    rc = cli.main(["--workspace", str(ws)] + round_cmd + ["--out", str(round_out)])
+    rc = cli.main(round_cmd + ["--workspace", str(ws), "--out", str(round_out)])
     capsys.readouterr()
     assert rc == 0
 

@@ -167,6 +167,7 @@ def _cmd_verify_attestation(args: argparse.Namespace) -> int:
     except (OSError, ValueError):
         att_data = None
 
+    integrity_ok = ok
     if spec_arg:
         spec = _spec_for(args)
         _ctrl, treat = build_arms(spec)
@@ -185,7 +186,7 @@ def _cmd_verify_attestation(args: argparse.Namespace) -> int:
             certified, cert_reason = certification_status(
                 att_data,
                 arm_matches=arm_matches,
-                integrity_ok=ok,
+                integrity_ok=integrity_ok,
                 require_signature=True,
             )
             if not certified:
@@ -195,7 +196,7 @@ def _cmd_verify_attestation(args: argparse.Namespace) -> int:
         certified, cert_reason = certification_status(
             att_data,
             arm_matches=arm_matches,
-            integrity_ok=ok,
+            integrity_ok=integrity_ok,
             require_signature=True,
         )
 
@@ -435,7 +436,11 @@ def _cmd_xray(args: argparse.Namespace) -> int:
     spec = _spec_for(args) if getattr(args, "spec", None) else None
     golds_path = getattr(args, "golds", None)
     if golds_path:
-        _require_file(golds_path, "the gold set (--golds)")
+        explicit = getattr(args, "_explicit_keys", None) or set()
+        if "golds" in explicit or pathlib.Path(golds_path).is_file():
+            _require_file(golds_path, "the gold set (--golds)")
+        else:
+            golds_path = None
 
     try:
         executor = _executor_for(args, None)

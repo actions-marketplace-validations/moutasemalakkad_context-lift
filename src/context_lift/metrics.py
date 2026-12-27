@@ -288,17 +288,31 @@ def clustered_proportion(
     n_clusters = len(active)
     if n_clusters == 1:
         n_eff = 1.0
+    elif total_size == n_clusters:
+        # Unclustered (K = 1): exact Wilson interval at n_clusters.
+        n_eff = float(n_clusters)
     else:
+        z = z_for_confidence(confidence)
+        t_crit = student_t_critical(n_clusters - 1, confidence)
+        # Korn-Graubard (1998) small-df adjustment accounts for estimating
+        # cluster variance from only (n_clusters - 1) degrees of freedom.
+        kg_scale = (z / t_crit) ** 2
+        avg_m = total_size / n_clusters
         v_srs = p_hat * (1.0 - p_hat) / total_size
         if v_srs <= 0.0:
-            # Boundary rate (0 or 1): worst-case rho = 1 gives 1 effective
-            # trial per cluster rather than per observation.
-            n_eff = float(n_clusters)
+            deff_eff = avg_m
         else:
             sum_sq = sum((h - p_hat * m) ** 2 for h, m in active)
             v_cluster = (n_clusters / ((n_clusters - 1) * total_size * total_size)) * sum_sq
-            deff = max(1.0, v_cluster / v_srs)
-            n_eff = min(float(total_size), total_size / deff)
+            deff_emp = max(1.0, v_cluster / v_srs)
+            # Shrink low-event plug-in design effect toward worst-case cluster
+            # size avg_m so rare events (e.g. 1/50 hits) never underestimate ICC
+            # or collapse the upper bound below 0/50.
+            min_side = float(min(total_hits, total_size - total_hits))
+            prior_w = 2.0 * avg_m
+            deff_shrunk = (min_side * deff_emp + prior_w * avg_m) / (min_side + prior_w)
+            deff_eff = max(deff_emp, deff_shrunk)
+        n_eff = max(1.0, min(float(total_size), (total_size / deff_eff) * kg_scale))
     low, high = wilson_interval_rate(min(1.0, max(0.0, p_hat)), n_eff, confidence)
     return Proportion(k=total_hits, n=total_size, point=p_hat, low=low, high=high)
 
@@ -564,6 +578,8 @@ def cluster_sign_flip_p(diffs: Sequence[float]) -> float:
 
     # Deterministic Monte Carlo sign-flip permutation with Phipson-Smyth
     # (k + 1) / (B + 1) correction (guarantees valid exact-level Type I control).
+    # Sort magnitudes so the seeded draw is 100% permutation-invariant.
+    ordered_abs = sorted(abs_vals)
     n_draws = 10_000
     rng = random.Random(20260401)
     threshold = obs_abs - 1e-12
@@ -571,7 +587,7 @@ def cluster_sign_flip_p(diffs: Sequence[float]) -> float:
     for _ in range(n_draws):
         bits = rng.getrandbits(m)
         s = 0.0
-        for idx, w in enumerate(abs_vals):
+        for idx, w in enumerate(ordered_abs):
             if (bits >> idx) & 1:
                 s += w
             else:
@@ -591,15 +607,13 @@ def cluster_paired_interval(diffs: Sequence[float],
     - When all d_i are in {-1, 0, +1} (K=1 or identical copies across reps),
       delegates to `paired_difference_interval` (continuity-corrected Tango
       score CI), so duplicating identical runs never narrows the CI.
-    - When K > 1 with zero empirical variance at an interior constant
-      0 < |mean| < 1, maps u = (mean + 1) / 2 through `wilson_interval_rate`
-      at n clusters and maps back to [-1, 1], keeping non-zero upper and lower
-      margins instead of clamping the outer bound onto `mean`.
-    - When K > 1 with positive within-question variance, uses the Obuchowski /
-      paired cluster Student-t CI with df = n - 1 over {d_i}, clamped to
-      [-1, 1], with exact sign-flip consistency so the CI never excludes 0
-      when `cluster_sign_flip_p >= alpha` and never disagrees in sign with
-      d_bar.
+    - When K > 1 with fractional per-question differences, uses a bounded-support
+      variance-regularized paired cluster Student-t CI with df = n - 1 over {d_i}
+      (adding `0.5 * (1 - mean^2)` prior sum of squares, vanishing at O(1/n)).
+      This prevents small-sample variance collapse on sparse/skewed fractional
+      lifts and zero-variance interior constants, clamped to [-1, 1], with exact
+      sign-flip consistency so the CI never excludes 0 when
+      `cluster_sign_flip_p >= alpha`.
     """
     vals = [float(d) for d in diffs]
     if any(not math.isfinite(d) for d in vals):
@@ -615,21 +629,13 @@ def cluster_paired_interval(diffs: Sequence[float],
         return (-1.0, 1.0)
 
     mean = sum(vals) / n
-    var = sum((d - mean) ** 2 for d in vals) / (n - 1)
-    if var <= 1e-24:
-        if abs(mean) <= 1e-12:
-            return paired_difference_interval(0, 0, n, confidence)
-        # Affine map [-1, 1] -> [0, 1]: Wilson score bounds at n clusters stay
-        # strictly inside [-1, 1] with non-zero margins on both sides of mean.
-        u_hat = min(1.0, max(0.0, 0.5 * (mean + 1.0)))
-        u_lo, u_hi = wilson_interval_rate(u_hat, float(n), confidence)
-        low = max(-1.0, 2.0 * u_lo - 1.0)
-        high = min(1.0, 2.0 * u_hi - 1.0)
-    else:
-        se = math.sqrt(var / n)
-        tc = student_t_critical(n - 1, confidence)
-        low = max(-1.0, mean - tc * se)
-        high = min(1.0, mean + tc * se)
+    ss = sum((d - mean) ** 2 for d in vals)
+    v_prior = 0.5 * max(0.0, 1.0 - mean * mean)
+    var_reg = (ss + v_prior) / (n - 1)
+    se = math.sqrt(var_reg / n)
+    tc = student_t_critical(n - 1, confidence)
+    low = max(-1.0, mean - tc * se)
+    high = min(1.0, mean + tc * se)
 
     # Guarantee consistency with the exact paired cluster sign-flip test:
     # never exclude 0 when the exact test does not reject at alpha = 1 - confidence.

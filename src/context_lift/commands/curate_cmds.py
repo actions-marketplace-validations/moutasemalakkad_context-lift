@@ -152,9 +152,7 @@ def _cmd_log(args: argparse.Namespace) -> int:
         _record_sql_spend(args, executor)
         return 0
     out = args.out or "query_log.csv"
-    from ..csv_safe import csv_safe_row
-    safe_rows = [csv_safe_row(r, skip_columns=("sql",)) for r in result.rows]
-    n = write_query_log(safe_rows, out)
+    n = write_query_log(result.rows, out)
     print(f"log -> {out}  ({n} query shapes over {args.days} days; give it to mine --queries)")
     print("  " + _service_account_line(args))
     if args.hash_accounts:
@@ -349,7 +347,7 @@ def _cmd_mine(args: argparse.Namespace) -> int:
     path = write_candidates(candidates, args.out)
     print(summarize_candidates(candidates, datasets=scope or None, counts=mine_counts))
     _print_not_found_fix(args.db, [c.gate_detail for c in candidates if not c.usable], "shapes")
-    print(f"\nwrote {path} — review it, then use it as a gold set")
+    print(f"\nwrote {path}: review it, then use it as a gold set")
     _record_sql_spend(args, executor)
     if writer is not None:
         usage = dict(writer.backend.usage)
@@ -675,8 +673,8 @@ def _filter_steward_rows_by_domain_detailed(
     warning = (
         f"Domain filter '{active_domain}' matched 0 of {total} candidate(s): "
         f"the sheet has no domain/tags column{spec_note} and no table matched "
-        f"'{active_domain}'{schema_note}. Pass --spec SPEC_DIR or add a 'domain' "
-        f"column to review.csv."
+        f"'{active_domain}'{schema_note}. Add a 'domain' column to review.csv "
+        f"or ensure table names match the domain."
     )
     return [], warning
 

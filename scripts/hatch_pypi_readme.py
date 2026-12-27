@@ -24,15 +24,21 @@ _ASSET_MD_RE = re.compile(
     r"""(?P<prefix>!\[[^\]]*\]\()(?P<path>docs/assets/[^)\s]+)(?P<suffix>\))"""
 )
 _LINK_HREF_RE = re.compile(
-    r"""(?P<prefix>href=["'])(?P<path>(?:docs/|examples/|CONTRIBUTING\.md|SECURITY\.md|CHANGELOG\.md|LICENSE)[^"'\s]*)(?P<suffix>["'])"""
+    r"""(?P<prefix>href=["'])(?P<path>(?:docs/|examples/|packages/|CONTRIBUTING\.md|SECURITY\.md|CHANGELOG\.md|LICENSE|NOTICE|action\.yml|server\.json|llms\.txt|\.pre-commit-hooks\.yaml)[^"'\s]*)(?P<suffix>["'])"""
 )
 _LINK_MD_RE = re.compile(
-    r"""(?P<prefix>(?<!\!)\[[^\]]+\]\()(?P<path>(?:docs/|examples/|CONTRIBUTING\.md|SECURITY\.md|CHANGELOG\.md|LICENSE)[^)\s]*)(?P<suffix>\))"""
+    r"""(?P<prefix>(?<!\!)\[[^\]]+\]\()(?P<path>(?:docs/|examples/|packages/|CONTRIBUTING\.md|SECURITY\.md|CHANGELOG\.md|LICENSE|NOTICE|action\.yml|server\.json|llms\.txt|\.pre-commit-hooks\.yaml)[^)\s]*)(?P<suffix>\))"""
+)
+_FRAG_HREF_RE = re.compile(
+    r"""(?P<prefix>href=["'])(?P<frag>#[a-zA-Z0-9._-]+)(?P<suffix>["'])"""
+)
+_FRAG_MD_RE = re.compile(
+    r"""(?P<prefix>(?<!\!)\[[^\]]+\]\()(?P<frag>#[a-zA-Z0-9._-]+)(?P<suffix>\))"""
 )
 
 
 def rewrite_readme_for_pypi(text: str, version: str, repo: str = REPO) -> str:
-    """Rewrite relative asset and documentation links in README.md for PyPI."""
+    """Rewrite relative asset, documentation, and heading-fragment links in README.md for PyPI."""
     tag = f"v{version.lstrip('v')}"
     raw_base = f"https://raw.githubusercontent.com/{repo}/{tag}/"
     blob_base = f"https://github.com/{repo}/blob/{tag}/"
@@ -51,6 +57,14 @@ def rewrite_readme_for_pypi(text: str, version: str, repo: str = REPO) -> str:
     )
     out = _LINK_MD_RE.sub(
         lambda m: f"{m.group('prefix')}{blob_base}{m.group('path')}{m.group('suffix')}",
+        out,
+    )
+    out = _FRAG_HREF_RE.sub(
+        lambda m: f"{m.group('prefix')}{blob_base}README.md{m.group('frag')}{m.group('suffix')}",
+        out,
+    )
+    out = _FRAG_MD_RE.sub(
+        lambda m: f"{m.group('prefix')}{blob_base}README.md{m.group('frag')}{m.group('suffix')}",
         out,
     )
     return out

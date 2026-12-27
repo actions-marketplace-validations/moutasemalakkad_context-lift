@@ -609,7 +609,8 @@ def _format_sql_time(estimate: dict, model_calls: int = 0) -> str:
 
 
 def _reconcile(estimate: dict, sqls: list[str], to_price: list[str], reused: frozenset,
-               unit_sqls: list[str], noun: str, shared_as: str) -> dict:
+               unit_sqls: list[str], noun: str, shared_as: str,
+               dialect: str | None = None) -> dict:
     """Split the run's own units into what becomes of each of them.
 
     A reader could not get from "118 predictions" to the estimate's numbers:
@@ -627,7 +628,7 @@ def _reconcile(estimate: dict, sqls: list[str], to_price: list[str], reused: fro
     counts = {"unit": noun, "shared_as": shared_as, "total": len(unit_sqls),
               "not_read_only": 0, "rejected": 0, "refused": 0, "shared": 0, "to_run": 0}
     for sql in unit_sqls:
-        if not is_read_only(sql):
+        if not is_read_only(sql, dialect=dialect):
             counts["not_read_only"] += 1
         elif sql in counted:
             counts["shared"] += 1
@@ -702,9 +703,10 @@ def _cost_before_sql(args: argparse.Namespace, executor, sqls: list[str],
     estimate["reused"] = len(distinct) - len(to_price)
     estimate["notes"] = list(notes)
     over = estimate["over_ceiling"]
+    exec_dialect = getattr(executor, "dialect", None) or "bigquery"
     if unit_sqls is not None:
         estimate["reconciliation"] = _reconcile(estimate, sqls, to_price, reused,
-                                                unit_sqls, *unit)
+                                                unit_sqls, *unit, dialect=exec_dialect)
     # per call: the dry-runs ran `workers` at a time, so the wall time
     # covers about queries / workers calls in sequence; a statement the
     # ceiling or the dry-run rejects is no call at all
@@ -754,7 +756,7 @@ def _cost_before_sql(args: argparse.Namespace, executor, sqls: list[str],
         # dry-run, a parse error is the query's author's, and a platform
         # refusal (a 403 from VPC Service Controls) is the security team's
         rejected = [((label_of.get(sql) or " ".join(sql.split())[:60])
-                     + ("" if is_read_only(sql) else " (not read-only)")
+                     + ("" if is_read_only(sql, dialect=exec_dialect) else " (not read-only)")
                      + (" (the platform refused the call)" if record["refused"] else ""))
                     for sql, record in zip(to_price, estimate["statements"])
                     if record["failed"]]
@@ -1122,7 +1124,8 @@ def _make_runner(
             pass_env=getattr(args, "pass_env", None),
         )
 
-    if choice.startswith("openai:") or choice == "openai":
+    choice_low = choice.lower()
+    if choice_low.startswith("openai:") or choice_low == "openai":
         from ..runners.openai_compat import OpenAICompatRunner
 
         _, _, model_name = choice.partition(":")
@@ -1150,7 +1153,7 @@ def _make_runner(
             )
         except ValueError as exc:
             msg = str(exc)
-            if "OPENAI_API_KEY" in msg or "api key" in msg.lower():
+            if "OPENAI_API_KEY" in msg or "missing api key" in msg.lower() or "api key is required" in msg.lower():
                 print(
                     f"missing OPENAI_API_KEY: set OPENAI_API_KEY before running --runner {choice}, "
                     "or score offline with --predictions-control and --predictions-treatment",
@@ -1160,7 +1163,7 @@ def _make_runner(
                 print(f"invalid --runner {choice} configuration: {msg}", file=sys.stderr)
             raise SystemExit(2) from None
 
-    if choice.startswith("anthropic:") or choice == "anthropic":
+    if choice_low.startswith("anthropic:") or choice_low == "anthropic":
         from ..runners.openai_compat import AnthropicRunner
 
         _, _, model_name = choice.partition(":")
@@ -1188,7 +1191,7 @@ def _make_runner(
             )
         except ValueError as exc:
             msg = str(exc)
-            if "ANTHROPIC_API_KEY" in msg or "api key" in msg.lower():
+            if "ANTHROPIC_API_KEY" in msg or "missing api key" in msg.lower() or "api key is required" in msg.lower():
                 print(
                     f"missing ANTHROPIC_API_KEY: set ANTHROPIC_API_KEY before running --runner {choice}, "
                     "or score offline with --predictions-control and --predictions-treatment",

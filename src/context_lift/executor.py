@@ -26,6 +26,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import urllib.parse
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -159,7 +160,8 @@ _BQ_STRING_PREFIXES_1 = frozenset({"r", "b"})
 _FILE_READ_EXACT = frozenset({
     "sniff_csv", "readfile", "writefile", "st_read", "xlsx_read",
     "parquet_metadata", "parquet_schema", "parquet_file_metadata",
-    "parquet_kv_metadata", "parquet_bloom_probe",
+    "parquet_kv_metadata", "parquet_bloom_probe", "parquet_full_metadata",
+    "sqlite_scanner", "cloud_files", "input_file_name",
 })
 
 # DuckDB / engine introspection, network, and attach functions/views.
@@ -175,12 +177,16 @@ _ENGINE_METADATA_EXACT = frozenset({
     "duckdb_prepared_statements", "duckdb_external_file_cache",
     "sqlite_attach", "postgres_attach", "mysql_attach",
     "sqlite_query", "postgres_query", "mysql_query",
+    "sqlite_execute", "postgres_execute", "mysql_execute", "duckdb_execute",
+    "json_execute_serialized_sql", "from_substrait", "from_substrait_json",
+    "setseed",
     "load_aws_credentials", "which_secret", "load_extension",
     # Postgres filesystem, large-object, dblink, catalog introspection, and admin controls.
     "pg_read_file", "pg_read_binary_file", "pg_ls_dir", "pg_ls_logdir",
     "pg_ls_waldir", "pg_ls_tmpdir", "pg_stat_file",
     "pg_settings", "pg_stat_activity", "pg_authid", "pg_shadow",
-    "pg_user_mappings", "pg_foreign_server", "pg_file_settings",
+    "pg_user_mapping", "pg_user_mappings", "pg_subscription", "pg_stat_wal_receiver",
+    "pg_foreign_server", "pg_file_settings",
     "pg_hba_file_rules", "pg_ident_file_mappings", "pg_config",
     "pg_current_logfile", "pg_largeobject", "pg_largeobject_metadata",
     "lo_import", "lo_export", "lo_get", "lo_put",
@@ -190,6 +196,15 @@ _ENGINE_METADATA_EXACT = frozenset({
     "pg_reload_conf", "pg_rotate_logfile", "pg_copy_logical_replication_slot",
     "pg_notify", "pg_promote", "pg_switch_wal", "pg_create_restore_point",
     "pg_start_backup", "pg_stop_backup", "pg_import_system_collations",
+    "pg_log_backend_memory_contexts", "pg_log_standby_snapshot", "pg_export_snapshot",
+    "brin_summarize_new_values", "brin_desummarize_range", "gin_clean_pending_list",
+    "pg_sleep", "pg_sleep_for", "pg_sleep_until",
+    # Snowflake stage URL/path helpers and top-level Cortex AI functions.
+    "build_stage_file_url", "build_scoped_file_url", "get_stage_location",
+    "get_absolute_path", "get_relative_path",
+    "ai_complete", "ai_filter", "ai_agg", "ai_sentiment", "ai_embed",
+    "ai_parse_document", "ai_transcribe", "ai_redact", "ai_count_tokens",
+    "ai_forecast",
     # Databricks / cloud external AI, streaming state, and HTTP exfiltration functions.
     "ai_query", "ai_gen", "ai_generate_text", "ai_classify", "ai_extract",
     "ai_summarize", "ai_translate", "ai_similarity", "ai_analyze_sentiment",
@@ -205,6 +220,9 @@ _BLOCKED_CALL_ONLY_EXACT = frozenset({
     "get_presigned_url", "infer_schema",
     "java_method", "reflect", "secret", "try_secret",
     "vector_search", "cloud_files_state",
+    "identifier", "directory", "fts3_tokenizer", "edit",
+    "xpath", "xpath_boolean", "xpath_double", "xpath_float",
+    "xpath_int", "xpath_long", "xpath_number", "xpath_short", "xpath_string",
 })
 
 # Safe metadata targets allowed under `SHOW` (blocked unconditionally on Postgres,
@@ -215,7 +233,15 @@ _ALLOWED_SHOW_TARGETS = frozenset({
 
 _DATABRICKS_FILE_FORMATS = frozenset({
     "csv", "json", "parquet", "delta", "orc", "avro", "text", "binaryfile", "xml",
+    "libsvm", "hudi", "iceberg", "jdbc",
 })
+
+_LINE_BREAK_RE = re.compile(r"[\n\r\u0085\u2028\u2029]")
+_DUCKDB_FILE_EXTS = (
+    ".csv", ".tsv", ".parquet", ".parq", ".json", ".jsonl", ".ndjson",
+    ".xlsx", ".db", ".duckdb", ".sqlite", ".sqlite3", ".txt", ".gz", ".zst",
+)
+_SUBQUERY_HEAD_WORDS = frozenset({"SELECT", "WITH", "VALUES", "TABLE"})
 
 
 class _LexError(Exception):
@@ -384,15 +410,22 @@ def _iter_sql_tokens(
     while at < n:
         ch = text[at]
 
-        # Whitespace
+        # Reject invisible Unicode format (Cf) and control (Cc) characters outside
+        # string literals and comments (e.g. U+200B zero-width space between a
+        # blocked function name and '(') so parsers cannot disagree on token boundaries.
+        if ch == "\x00":
+            raise _LexError("NUL byte in SQL")
         if ch.isspace():
             at += 1
             continue
+        cat = unicodedata.category(ch)
+        if cat in ("Cf", "Cc"):
+            raise _LexError(f"disallowed control/format character U+{ord(ch):04X} in SQL")
 
-        # Standard SQL -- line comment
+        # Standard SQL -- line comment (terminates on LF, CR, or Unicode line breaks)
         if text.startswith("--", at):
-            line_end = text.find("\n", at + 2)
-            end = n if line_end < 0 else line_end
+            m_end = _LINE_BREAK_RE.search(text, at + 2)
+            end = n if m_end is None else m_end.start()
             if include_comments:
                 yield SqlToken("COMMENT", text[at:end], text[at:end], at, end)
             at = end
@@ -400,8 +433,8 @@ def _iter_sql_tokens(
 
         # BigQuery # line comment
         if ch == "#" and d in ("", "bigquery"):
-            line_end = text.find("\n", at + 1)
-            end = n if line_end < 0 else line_end
+            m_end = _LINE_BREAK_RE.search(text, at + 1)
+            end = n if m_end is None else m_end.start()
             if include_comments:
                 yield SqlToken("COMMENT", text[at:end], text[at:end], at, end)
             at = end
@@ -409,8 +442,8 @@ def _iter_sql_tokens(
 
         # Snowflake // line comment
         if d == "snowflake" and text.startswith("//", at):
-            line_end = text.find("\n", at + 2)
-            end = n if line_end < 0 else line_end
+            m_end = _LINE_BREAK_RE.search(text, at + 2)
+            end = n if m_end is None else m_end.start()
             if include_comments:
                 yield SqlToken("COMMENT", text[at:end], text[at:end], at, end)
             at = end
@@ -494,6 +527,8 @@ def _iter_sql_tokens(
                 if text.startswith(quote * 3, q_pos):
                     end = _scan_triple_quoted(text, q_pos, quote)
                     body = text[q_pos + 3 : end - 3]
+                    if d == "" and quote in body.replace(quote * 2, ""):
+                        raise _LexError("ambiguous triple-quoted string in dialect-agnostic mode")
                 else:
                     end = _scan_bq_single_line_string(text, q_pos, quote)
                     body = text[q_pos + 1 : end - 1]
@@ -525,6 +560,8 @@ def _iter_sql_tokens(
             elif d == "" and text.startswith("'''", at) and not text.startswith("''''", at):
                 end = _scan_triple_quoted(text, at, "'")
                 body = text[at + 3 : end - 3]
+                if "'" in body.replace("''", ""):
+                    raise _LexError("ambiguous triple-quoted string in dialect-agnostic mode")
             elif d in ("sqlite", "duckdb", "postgres"):
                 # Standard SQL / Postgres (standard_conforming_strings=on): only '' escapes, never \'
                 end = _scan_standard_string(text, at, "'")
@@ -547,7 +584,10 @@ def _iter_sql_tokens(
                 tok = SqlToken("STRING", text[at + 3 : end - 3], text[at:end], at, end)
             elif d == "" and text.startswith('"""', at) and not text.startswith('""""', at):
                 end = _scan_triple_quoted(text, at, '"')
-                tok = SqlToken("STRING", text[at + 3 : end - 3], text[at:end], at, end)
+                body = text[at + 3 : end - 3]
+                if '"' in body.replace('""', ""):
+                    raise _LexError("ambiguous triple-quoted string in dialect-agnostic mode")
+                tok = SqlToken("STRING", body, text[at:end], at, end)
             elif d == "bigquery":
                 end = _scan_bq_single_line_string(text, at, '"')
                 tok = SqlToken("STRING", _unescape_backslash(text[at + 1 : end - 1]), text[at:end], at, end)
@@ -810,7 +850,13 @@ def _count_call_args(tokens: list[SqlToken], open_idx: int) -> int:
     return args
 
 
-def _check_with_clause(tokens: list[SqlToken], with_idx: int, end: int) -> str | None:
+def _check_with_clause(
+    tokens: list[SqlToken],
+    with_idx: int,
+    end: int,
+    *,
+    dialect: str | None = None,
+) -> str | None:
     """Validate WITH [RECURSIVE] cte_name [(cols)] AS [[NOT] MATERIALIZED] (<query>) ... <main>."""
     pos = with_idx + 1
     if pos < end and tokens[pos].kind == "WORD" and tokens[pos].value.upper() == "RECURSIVE":
@@ -846,7 +892,9 @@ def _check_with_clause(tokens: list[SqlToken], with_idx: int, end: int) -> str |
         if close is None:
             return NOT_READ_ONLY
         # CTE body MUST start with an allowed read subquery head
-        err = _check_statement_slice(tokens, pos + 1, close, allowed_heads=_ALLOWED_SUBQUERY_HEADS)
+        err = _check_statement_slice(
+            tokens, pos + 1, close, allowed_heads=_ALLOWED_SUBQUERY_HEADS, dialect=dialect,
+        )
         if err:
             return err
         saw_cte = True
@@ -858,7 +906,9 @@ def _check_with_clause(tokens: list[SqlToken], with_idx: int, end: int) -> str |
     if not saw_cte or pos >= end:
         return NOT_READ_ONLY
     # Main statement after WITH ... must itself be a read-only statement head
-    return _check_statement_slice(tokens, pos, end, allowed_heads=_ALLOWED_READ_HEADS)
+    return _check_statement_slice(
+        tokens, pos, end, allowed_heads=_ALLOWED_READ_HEADS, dialect=dialect,
+    )
 
 
 def _looks_like_paren_command(tokens: list[SqlToken], open_idx: int, end: int) -> bool:
@@ -926,7 +976,7 @@ def _check_statement_slice(
         return NOT_READ_ONLY
 
     if head_upper == "WITH":
-        return _check_with_clause(tokens, head_idx, end)
+        return _check_with_clause(tokens, head_idx, end, dialect=dialect)
 
     if head_upper == "SHOW":
         # In PostgreSQL, SHOW always reads server configuration GUCs (data_directory,
@@ -951,7 +1001,7 @@ def _check_statement_slice(
             if sub_upper in _FORBIDDEN_COMMAND_KEYWORDS:
                 return NOT_READ_ONLY
             if sub_upper == "WITH":
-                err = _check_with_clause(tokens, sub, end)
+                err = _check_with_clause(tokens, sub, end, dialect=dialect)
                 if err:
                     return err
 
@@ -966,7 +1016,7 @@ def _check_statement_slice(
                     close = _find_matching_paren(tokens, i, end)
                     if close is None:
                         return NOT_READ_ONLY
-                    err = _check_with_clause(tokens, i + 1, close)
+                    err = _check_with_clause(tokens, i + 1, close, dialect=dialect)
                     if err:
                         return err
                 elif _looks_like_paren_command(tokens, i, end):
@@ -996,7 +1046,7 @@ def _check_statement_slice(
                 return NOT_READ_ONLY
             rhs_upper = tokens[j].value.upper()
             if rhs_upper == "WITH":
-                err = _check_with_clause(tokens, j, end)
+                err = _check_with_clause(tokens, j, end, dialect=dialect)
                 if err:
                     return err
             elif rhs_upper not in _ALLOWED_SUBQUERY_HEADS:
@@ -1005,9 +1055,15 @@ def _check_statement_slice(
             # Block `SELECT ... INTO tbl`, while allowing DuckDB/SQL `UNPIVOT ... INTO NAME ...`
             prev_tok = tokens[i - 1] if i > start else None
             next_tok = tokens[i + 1] if i + 1 < end else None
+            has_unpivot_before = head_upper == "UNPIVOT" or any(
+                t.kind == "WORD" and t.value.upper() == "UNPIVOT"
+                for t in tokens[start:i]
+            )
             is_unpivot_into = (
-                head_upper in ("UNPIVOT", "PIVOT")
-                or (next_tok is not None and next_tok.kind == "WORD" and next_tok.value.upper() == "NAME")
+                has_unpivot_before
+                and next_tok is not None
+                and next_tok.kind == "WORD"
+                and next_tok.value.upper() == "NAME"
             )
             if not is_unpivot_into and not (
                 prev_tok is not None
@@ -1140,8 +1196,11 @@ def _check_blocked_function_calls(tokens: list[SqlToken], dialect: str | None) -
             if (
                 fn_lower.startswith("read_")
                 or fn_lower.endswith("_scan")
+                or fn_lower.endswith("_scanner")
                 or fn_lower.startswith("iceberg_")
                 or fn_lower.startswith("delta_")
+                or fn_lower.startswith("cloud_files")
+                or (fn_lower.startswith("parquet_") and "metadata" in fn_lower)
                 or fn_lower in _FILE_READ_EXACT
             ):
                 return (
@@ -1154,19 +1213,32 @@ def _check_blocked_function_calls(tokens: list[SqlToken], dialect: str | None) -
                 or fn_lower.startswith("duckdb_")
                 or fn_lower.startswith("system$")
                 or fn_lower.endswith("_attach")
+                or fn_lower.startswith("from_substrait")
                 or fn_lower.startswith("http_")
                 or fn_lower.startswith("lo_")
                 or fn_lower.startswith("dblink")
                 or fn_lower.startswith("pg_ls_")
+                or fn_lower.startswith("pg_log_")
+                or fn_lower.startswith("pg_sleep")
                 or fn_lower.startswith("pg_advisory_")
                 or fn_lower.startswith("pg_try_advisory_")
                 or fn_lower.startswith("pg_stat_reset")
                 or fn_lower.startswith("pg_backup_")
                 or fn_lower.startswith("pg_logical_")
+                or fn_lower.startswith("brin_summarize")
+                or fn_lower.startswith("brin_desummarize")
+                or fn_lower.startswith("xpath_")
                 or "_to_xml" in fn_lower
                 or (fn_lower.startswith("pg_") and "replication" in fn_lower)
+                or (d in ("snowflake", "databricks", "") and fn_lower.startswith("ai_"))
             ):
                 return f"rejected: blocked engine or network function ({fn_lower})"
+            if fn_lower == "table":
+                close_tbl = _find_matching_paren(tokens, idx, n)
+                scan_end = close_tbl if close_tbl is not None else n
+                for arg_tok in tokens[idx + 1 : scan_end]:
+                    if arg_tok.kind == "PUNCT" and arg_tok.value == "@":
+                        return "rejected: reads a stage file directly (@stage)"
             if len(parts) >= 2 and parts[-2].lower() == "cortex":
                 return f"rejected: remote model function ({'.'.join(parts)})"
             if fn_lower.startswith("pragma_"):
@@ -1199,6 +1271,7 @@ def _check_blocked_function_calls(tokens: list[SqlToken], dialect: str | None) -
 
         if check_table_pos and idx + 1 < n:
             ref_idx = idx + 1
+            open_parens = 0
             while ref_idx < n and (
                 (
                     tokens[ref_idx].kind == "WORD"
@@ -1206,16 +1279,39 @@ def _check_blocked_function_calls(tokens: list[SqlToken], dialect: str | None) -
                 )
                 or (tokens[ref_idx].kind == "PUNCT" and tokens[ref_idx].value == "(")
             ):
+                if tokens[ref_idx].kind == "PUNCT" and tokens[ref_idx].value == "(":
+                    open_parens += 1
                 ref_idx += 1
             if ref_idx >= n:
                 continue
             next_tok = tokens[ref_idx]
+            # Parenthesized FROM/JOIN table list such as `FROM (items, pg_authid)`
+            # (exclude subqueries like `FROM (SELECT a, b FROM items)`).
+            if open_parens > 0 and not (
+                next_tok.kind == "WORD" and next_tok.value.upper() in _SUBQUERY_HEAD_WORDS
+            ):
+                for p_off in range(1, open_parens + 1):
+                    in_from_depths.add(depth + p_off)
             # DuckDB string-literal file replacement scan (e.g. FROM '/etc/passwd', SUMMARIZE 'a.csv')
             if next_tok.kind == "STRING":
                 return (
                     "rejected: reads the filesystem, not the database "
                     "(string-literal table scan)"
                 )
+            # DuckDB double-quoted or backticked file replacement scans (`FROM "/etc/passwd"`,
+            # ``FROM `/tmp/a.csv` ``).
+            if d in ("duckdb", "") and next_tok.kind in ("DQUOTE", "IDENT"):
+                val_low = next_tok.value.strip().lower()
+                if (
+                    "/" in val_low
+                    or "\\" in val_low
+                    or "://" in val_low
+                    or val_low.endswith(_DUCKDB_FILE_EXTS)
+                ):
+                    return (
+                        "rejected: reads the filesystem, not the database "
+                        "(quoted file path table scan)"
+                    )
             # Snowflake stage file reads: FROM @my_stage/file.csv, FROM @~, FROM @%tbl
             if next_tok.kind == "PUNCT" and next_tok.value == "@":
                 return "rejected: reads a stage file directly (@stage)"
@@ -2988,7 +3084,7 @@ class PostgresExecutor:
         conn.autocommit = False
         tx_cur = conn.cursor()
         try:
-            tx_cur.execute("BEGIN TRANSACTION READ ONLY")
+            tx_cur.execute("SET TRANSACTION READ ONLY")
             if self.timeout_seconds is not None and self.timeout_seconds > 0:
                 ms = max(1, int(self.timeout_seconds * 1000))
                 tx_cur.execute(f"SET LOCAL statement_timeout = {ms}")

@@ -880,8 +880,6 @@ def run(golds: list[Gold], control: Arm, treatment: Arm, ask, executor,
                 r[0].split(REPEAT_MARKER)[0]
                 for r in (scored_control + scored_treatment)
             ))
-            if on_holdout_scored is not None and holdout_scored_ids:
-                on_holdout_scored(list(holdout_scored_ids))
         rows.extend(_run_rows(name, "control", control.arm_id,
                               control_rows, control_report, answers))
         rows.extend(_run_rows(name, "treatment", treatment.arm_id,
@@ -939,6 +937,15 @@ def run(golds: list[Gold], control: Arm, treatment: Arm, ask, executor,
                              {arm: found for arm, found in answer_pairs.items() if found},
                              allow_answer_key)
     gates.extend(checks)
+
+    # Record holdout ledger reads only when the run is not rejected by
+    # answer_key_copy (an INVALID verbatim-gold check without --positive-control
+    # should not permanently burn the holdout ledger before retrying).
+    answer_key_failed = any(
+        g.name == "answer_key_copy" and not g.passed for g in checks
+    )
+    if on_holdout_scored is not None and holdout_scored_ids and not answer_key_failed:
+        on_holdout_scored(list(holdout_scored_ids))
 
     curate_report = pairs["curate"][0]
     holdout_report = pairs["holdout"][0]

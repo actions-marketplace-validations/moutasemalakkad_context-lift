@@ -532,7 +532,7 @@ def _cmd_semantic(args: argparse.Namespace) -> int:
               "in the model; they carry no SQL, so they are candidates")
     if args.context_out:
         pathlib.Path(args.context_out).write_text(model.to_context())
-        print(f"\n  wrote {args.context_out} — the with-context arm of an ablation")
+        print(f"\n  wrote {args.context_out}: the with-context arm of an ablation")
     if args.candidates_out:
         from ..csv_safe import csv_safe_cell
 
@@ -545,7 +545,7 @@ def _cmd_semantic(args: argparse.Namespace) -> int:
                 idx += 1
             for index, (question, metric) in enumerate(model.to_candidates()):
                 writer.writerow([f"s{index:03d}", csv_safe_cell(question), csv_safe_cell(metric), ""])
-        print(f"  wrote {args.candidates_out} — questions for a human to review")
+        print(f"  wrote {args.candidates_out}: questions for a human to review")
     return 0
 
 
@@ -1564,9 +1564,17 @@ def _cmd_round(args: argparse.Namespace) -> int:
             (result.holdout.pareto if result.holdout is not None else None)
             or (result.curate.pareto if result.curate is not None else None)
         )
+        from ..ablate import safety as compute_safety
+        primary_ab_out = result.holdout if result.holdout is not None else result.curate
+        out_safety = (
+            compute_safety(primary_ab_out, half="reserved" if result.holdout is not None else "working")
+            if primary_ab_out is not None
+            else None
+        )
         round_out_payload = {
             "round": {
                 "verdict": result.verdict.word,
+                "safety": out_safety.word if out_safety is not None else "UNKNOWN",
                 "reason": result.verdict.reason,
                 "without_rate": (None if result.holdout is None
                                  else result.holdout.without_context.point),
@@ -1736,6 +1744,11 @@ def _cmd_round(args: argparse.Namespace) -> int:
             policy=policy_cfg,
             prev_attestation_sha256=prev_sha,
             sign_key=getattr(args, "sign_key", None),
+            key_id=(
+                getattr(args, "key_id", None)
+                or os.environ.get("CONTEXTLIFT_KEY_ID")
+                or "default"
+            ),
         )
         if ws_att is not None:
             write_attestation(att_doc, ws_att)
@@ -2921,7 +2934,7 @@ def _cmd_lint(args: argparse.Namespace) -> int:
             )
             if live_skip not in report.skipped:
                 report.skipped.append(live_skip)
-    except (FileNotFoundError, RuntimeError) as exc:
+    except (FileNotFoundError, RuntimeError, ValueError) as exc:
         from ..workspace import redact_uri_secrets
         print(f"lint refused: {redact_uri_secrets(str(exc))}", file=sys.stderr)
         return 2

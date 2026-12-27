@@ -520,6 +520,30 @@ def _render_benchmark_rows(results: list[dict]) -> str:
     return "\n".join(rows)
 
 
+SITE_CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; "
+    "img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none';"
+)
+
+
+def _rewrite_llms_txt(raw: str) -> str:
+    """Rewrite relative repo links in llms.txt to absolute Pages / GitHub URLs."""
+    def _sub(match: re.Match[str]) -> str:
+        label, target = match.group(1), match.group(2)
+        if target.startswith(("http://", "https://", "mailto:", "#")):
+            return match.group(0)
+        path_part, sep, frag = target.partition("#")
+        anchor = f"#{frag}" if sep else ""
+        if path_part == "README.md":
+            return f"[{label}]({SITE_URL}/{anchor})"
+        if path_part.startswith("docs/") and path_part.endswith(".md"):
+            rel_md = path_part.removeprefix("docs/")
+            return f"[{label}]({SITE_URL}/{_md_to_html_rel(rel_md)}{anchor})"
+        return f"[{label}]({REPO_URL}/blob/main/{path_part}{anchor})"
+
+    return re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _sub, raw)
+
+
 def _render_index(results: list[dict]) -> str:
     json_ld = json.dumps(
         {
@@ -538,13 +562,14 @@ def _render_index(results: list[dict]) -> str:
             "operatingSystem": "Cross-platform",
         },
         indent=2,
-    )
+    ).replace("<", "\\u003c")
     bench_rows = _render_benchmark_rows(results)
     return f"""<!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="{SITE_CSP}">
   <title>contextlift: CI for the context your SQL agent reads</title>
   <meta name="description" content="Rules, dbt metrics, semantic views, LookML: every change gets a verdict on real SQL before it merges.">
   <link rel="canonical" href="{SITE_URL}/">
@@ -734,6 +759,7 @@ def _render_doc_page(md_rel: str, nav_title: str, page_idx: int) -> str:
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="{SITE_CSP}">
   <title>{html.escape(page_title)} · contextlift</title>
   <link rel="canonical" href="{canonical}">
   <style>
@@ -840,13 +866,17 @@ def main(argv: list[str] | None = None) -> int:
         "</urlset>\n",
         encoding="utf-8",
     )
-    shutil.copyfile(ROOT / "llms.txt", out_dir / "llms.txt")
+    (out_dir / "llms.txt").write_text(
+        _rewrite_llms_txt((ROOT / "llms.txt").read_text(encoding="utf-8")),
+        encoding="utf-8",
+    )
     if out_dir.resolve() != DEFAULT_OUT.resolve():
         for demo_file in ("verdict.html", "steward_review.html"):
             src = DEFAULT_OUT / demo_file
             if src.is_file():
                 shutil.copyfile(src, out_dir / demo_file)
-        assets_out = out_dir / "assets"
+    assets_out = out_dir / "assets"
+    if assets_out.resolve() != (DOCS / "assets").resolve():
         assets_out.mkdir(parents=True, exist_ok=True)
         for asset_name in (
             "wordmark-dark.svg", "wordmark-light.svg",

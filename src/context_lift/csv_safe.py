@@ -20,18 +20,22 @@ from collections.abc import Collection
 from typing import Any
 import unicodedata
 
-FORMULA_TRIGGERS = ("=", "+", "-", "@")
-LEADING_TRIGGERS = ("=", "+", "-", "@", "\t", "\r", "\n")
+FORMULA_TRIGGERS = ("=", "+", "-", "@", "|", "\u2212")
+LEADING_TRIGGERS = ("=", "+", "-", "@", "|", "\u2212", "\t", "\r", "\n")
 GUARD_PREFIX = "'"
 
 
 def _strip_leading_ignorable(text: str) -> str:
-    """Strip leading whitespace, Unicode format chars (Cf: BOM, zero-width), and control chars."""
+    """Strip leading whitespace, invisible Unicode format/combining/control chars."""
     idx = 0
     n = len(text)
     while idx < n:
         ch = text[idx]
-        if ch.isspace() or unicodedata.category(ch) in ("Cf", "Cc"):
+        if (
+            ch.isspace()
+            or unicodedata.category(ch) in ("Cf", "Cc", "Mn")
+            or ch in ("\u3164", "\u1160", "\u115f", "\uffa0")
+        ):
             idx += 1
         else:
             break
@@ -39,11 +43,14 @@ def _strip_leading_ignorable(text: str) -> str:
 
 
 def needs_csv_guard(text: str) -> bool:
-    """Return True if `text` would be interpreted as a spreadsheet formula.
+    """Return True if `text` would be interpreted as a spreadsheet formula,
+    or starts with a guard prefix before a formula trigger (preserving
+    lossless roundtrip under `strip_csv_guard`).
 
     Matches OWASP CSV injection vectors after NFKC normalization and stripping
-    leading whitespace, Unicode format characters (BOM `\\ufeff`, zero-width
-    space `\\u200b`, word joiner `\\u2060`), and control characters.
+    leading whitespace, Unicode format/combining characters (BOM `\\ufeff`,
+    zero-width space `\\u200b`, word joiner `\\u2060`, combining grapheme joiner
+    `\\u034f`, Hangul filler `\\u3164`), and control characters.
     """
     if not text:
         return False
@@ -53,7 +60,13 @@ def needs_csv_guard(text: str) -> bool:
     if normalized[0] in LEADING_TRIGGERS:
         return True
     stripped = _strip_leading_ignorable(normalized)
-    return bool(stripped) and stripped[0] in FORMULA_TRIGGERS
+    if stripped and stripped[0] in FORMULA_TRIGGERS:
+        return True
+    if text.startswith(GUARD_PREFIX) and len(text) > 1:
+        rest = text.lstrip(GUARD_PREFIX)
+        if rest and needs_csv_guard(rest):
+            return True
+    return False
 
 
 def csv_safe_cell(value: Any, *, guard_numbers: bool = False) -> Any:

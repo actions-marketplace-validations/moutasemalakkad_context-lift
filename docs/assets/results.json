@@ -40,7 +40,13 @@
     "fixed and broke counts. v0.1.0 printed the unadjusted Wald interval, which",
     "covers well under 95% at these sizes; the committed run outputs under",
     "docs/evidence/ still show the Wald interval they printed at the time. No",
-    "count, p-value or verdict changed."
+    "count, p-value or verdict changed.",
+    "",
+    "ESTIMAND NOTE (v0.4.0): archived K=3 rows in this table use legacy question-level",
+    "majority-vote or unanimous binary counts 100*(c - b)/n (for BIRD 11-DB, 15/3",
+    "unanimous gives exact McNemar p=0.0075 while majority-vote gives 16/3 p=0.004425).",
+    "Live v0.4 `ablate` on K>1 runs computes fractional question-clustered means with",
+    "cluster_paired_interval and cluster_sign_flip_p."
   ],
   "retracted": [
     {

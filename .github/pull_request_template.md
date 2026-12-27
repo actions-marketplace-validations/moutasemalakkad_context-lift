@@ -37,7 +37,7 @@ a reader from assuming more.
 
 ---
 
-- [ ] No LLM attribution anywhere in the commits or this description — no
+- [ ] No LLM attribution anywhere in the commits or this description: no
       `Co-Authored-By` naming an assistant, no tool name, no emoji marking
       generated work.
 - [ ] Any new figure is recomputed by a test from a committed file.

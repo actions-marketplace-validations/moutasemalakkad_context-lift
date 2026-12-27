@@ -9,7 +9,8 @@ Testing a SQL agent with `assert rows == expected` fails on valid SQL (reordered
 ## Install
 
 ```sh
-pip install pytest-sql-eval
+pip install pytest-sql-eval                 # core (SQLite or bring-your-own DB-API connection)
+pip install "pytest-sql-eval[duckdb]"       # adds local DuckDB support for --sql-db warehouse.duckdb
 ```
 
 Dependencies: `pytest` and `contextlift` (pure Python stdlib core). No cloud warehouse drivers are bundled; bring your own connection from `conftest.py` or point `--sql-db` at a local SQLite or DuckDB file.
@@ -61,6 +62,8 @@ Save a baseline before your edit, then compare after:
 pytest --sql-db warehouse.duckdb --sql-save-baseline .sql-base.json
 pytest --sql-db warehouse.duckdb --sql-compare .sql-base.json --sql-max-regressions 0 --sql-audit-golds
 ```
+
+Note: run baseline save and paired comparison in a single pytest process (do not combine `--sql-save-baseline` or `--sql-compare` with `pytest-xdist` `-n auto`, which splits per-test verdicts across worker processes).
 
 ```text
 ======================= sql-eval: paired against .sql-base.json =======================

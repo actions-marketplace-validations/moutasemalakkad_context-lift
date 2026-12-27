@@ -6,13 +6,13 @@
     "url": "https://github.com/moutasemalakkad/context-lift",
     "source": "github"
   },
-  "version": "0.4.0",
+  "version": "0.4.1",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "contextlift",
-      "version": "0.4.0",
+      "version": "0.4.1",
       "transport": {
         "type": "stdio"
       },
@@ -46,6 +46,18 @@
           "type": "named",
           "name": "--max-age-seconds",
           "description": "Optional freshness TTL in seconds for --attestation.",
+          "isRequired": false
+        },
+        {
+          "type": "named",
+          "name": "--require-signature",
+          "description": "Refuse to start unless --attestation carries a valid HMAC-SHA256 signature.",
+          "isRequired": false
+        },
+        {
+          "type": "named",
+          "name": "--require-certified",
+          "description": "Refuse to start unless --attestation certifies REAL GAIN, SAFE/policy-passing, and spec match.",
           "isRequired": false
         }
       ],

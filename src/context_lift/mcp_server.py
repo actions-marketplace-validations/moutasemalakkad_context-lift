@@ -15,13 +15,20 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import math
 import pathlib
 import re
 import sys
 from typing import Any, BinaryIO
 
 from . import __version__
-from .attest import attestation_spec_match, certification_status, verify_attestation
+from .attest import (
+    _load_strict_json,
+    _reject_json_constant,
+    attestation_spec_match,
+    certification_status,
+    verify_attestation,
+)
 from .export import Spec, build_arms
 from .runners import Arm
 
@@ -115,6 +122,7 @@ class CertifiedContextMCPServer:
         self.spec = spec
         _, arm = build_arms(spec)
         self.arm: Arm = arm
+        self.active_arm_id: str = arm.arm_id
         self.db = db
         self.sign_key = sign_key
         self.require_signature = bool(require_signature)
@@ -129,7 +137,7 @@ class CertifiedContextMCPServer:
             if not p.is_file():
                 raise SystemExit(f"attestation file not found: {p}")
             try:
-                loaded_att = json.loads(p.read_text(encoding="utf-8"))
+                loaded_att = _load_strict_json(p)
             except (OSError, ValueError) as exc:
                 raise SystemExit(f"could not read attestation file {p}: {exc}") from exc
             if not isinstance(loaded_att, dict):
@@ -143,6 +151,11 @@ class CertifiedContextMCPServer:
             )
             self.attestation_verified = ok
             self.attestation_errors = errs
+            arm_matches, _cur_sha, _att_sha, matched_arm_id = attestation_spec_match(
+                self.spec, self.arm.arm_id, self.attestation
+            )
+            if arm_matches is True and matched_arm_id:
+                self.active_arm_id = matched_arm_id
         elif self.require_signature:
             raise SystemExit("serve-mcp refused (--require-signature): no --attestation file provided")
 
@@ -171,28 +184,54 @@ class CertifiedContextMCPServer:
             return
         record = {
             "timestamp": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "arm_id": self.arm.arm_id,
+            "arm_id": self.active_arm_id,
             **event,
         }
         try:
             self.audit_log.parent.mkdir(parents=True, exist_ok=True)
             with self.audit_log.open("a", encoding="utf-8") as fh:
-                fh.write(json.dumps(record, sort_keys=True) + "\n")
+                fh.write(json.dumps(record, sort_keys=True, allow_nan=False) + "\n")
         except OSError:
             pass
 
     def _tokens(self, text: str) -> set[str]:
-        return {t for t in re.findall(r"[a-z0-9_]+", (text or "").lower()) if len(t) >= 2}
+        toks: set[str] = set()
+        for t in re.findall(r"\w+", (text or "").lower(), flags=re.UNICODE):
+            if len(t) >= 2:
+                toks.add(t)
+                if not t.isascii() and len(t) > 2:
+                    for i in range(len(t) - 1):
+                        toks.add(t[i : i + 2])
+        return toks
+
+    def _require_str(self, raw: Any, label: str, *, required: bool = True) -> str:
+        if raw is None:
+            if required:
+                raise ValueError(f"{label} must be a non-empty string")
+            return ""
+        if not isinstance(raw, str):
+            raise ValueError(f"{label} must be a string")
+        cleaned = raw.strip()
+        if required and not cleaned:
+            raise ValueError(f"{label} requires a non-empty string")
+        return cleaned
 
     def _parse_limit(self, raw: Any, default: int, *, maximum: int = 100) -> int:
         if raw is None:
             return default
         if isinstance(raw, bool):
             raise ValueError("limit must be an integer")
-        try:
+        if isinstance(raw, float):
+            if not math.isfinite(raw) or not raw.is_integer():
+                raise ValueError(f"invalid limit {raw!r}: expected integer")
             val = int(raw)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"invalid limit {raw!r}: expected integer") from exc
+        elif isinstance(raw, int):
+            val = raw
+        else:
+            try:
+                val = int(raw)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise ValueError(f"invalid limit {raw!r}: expected integer") from exc
         if val < 1:
             raise ValueError("limit must be >= 1")
         return min(val, maximum)
@@ -202,15 +241,31 @@ class CertifiedContextMCPServer:
             raise ValueError("tool arguments must be a JSON object")
         args = arguments or {}
         if name == "search_schema":
-            q = str(args.get("query") or "").strip().lower()
-            if not q:
-                raise ValueError("search_schema requires a non-empty 'query' string")
+            q = self._require_str(args.get("query"), "search_schema 'query'", required=True).lower()
             limit = self._parse_limit(args.get("limit"), 10)
             q_toks = self._tokens(q)
             scored: list[tuple[int, dict[str, Any]]] = []
-            for tbl in sorted(set(self.arm.tables) | set(self.arm.field_descriptions)):
+            all_tables = sorted(
+                set(self.arm.tables)
+                | set(self.arm.field_descriptions)
+                | set(self.spec.schemas)
+                | set(self.spec.authored)
+            )
+            for tbl in all_tables:
                 tdesc = self.arm.table_descriptions.get(tbl, "")
-                cols = self.arm.field_descriptions.get(tbl, {})
+                cols: dict[str, str] = {}
+                for src_map in (self.spec.schemas, self.spec.authored):
+                    ts = src_map.get(tbl)
+                    if ts is not None:
+                        for col_name, col_meta in ts.columns.items():
+                            if isinstance(col_meta, dict):
+                                desc = str(col_meta.get("description") or "")
+                                if col_name not in cols or desc:
+                                    cols[col_name] = desc
+                            elif col_name not in cols:
+                                cols[col_name] = str(col_meta or "")
+                for col_name, col_desc in self.arm.field_descriptions.get(tbl, {}).items():
+                    cols[col_name] = col_desc
                 hay = f"{tbl} {tdesc} " + " ".join(f"{c} {d}" for c, d in cols.items())
                 hay_l = hay.lower()
                 score = (5 if q in hay_l else 0) + len(q_toks & self._tokens(hay_l))
@@ -221,17 +276,24 @@ class CertifiedContextMCPServer:
                         "columns": dict(cols),
                     }))
             scored.sort(key=lambda pair: (-pair[0], pair[1]["table"]))
-            return {"arm_id": self.arm.arm_id, "matches": [item for _, item in scored[:limit]]}
+            return {"arm_id": self.active_arm_id, "matches": [item for _, item in scored[:limit]]}
 
         if name == "get_metric":
-            q = str(args.get("name") or "").strip().lower()
-            q_norm = re.sub(r"[^a-z0-9]+", " ", q).strip()
+            raw_name = self._require_str(args.get("name"), "get_metric 'name'", required=True)
+            q = raw_name.lower()
+            q_norm = re.sub(r"[^\w]+", " ", q, flags=re.UNICODE).strip()
             if not q or not q_norm:
                 raise ValueError("get_metric requires a non-empty 'name' string")
             hits: list[dict[str, Any]] = []
             for term in self.arm.terms:
-                tnorm = re.sub(r"[^a-z0-9]+", " ", term.name.lower()).strip()
-                if (tnorm and (q_norm in tnorm or tnorm in q_norm)) or q in term.definition.lower():
+                tnorm = re.sub(r"[^\w]+", " ", term.name.lower(), flags=re.UNICODE).strip()
+                syn_match = any(
+                    q_norm in re.sub(r"[^\w]+", " ", s.lower(), flags=re.UNICODE).strip()
+                    or re.sub(r"[^\w]+", " ", s.lower(), flags=re.UNICODE).strip() in q_norm
+                    for s in (term.synonyms or ())
+                    if re.sub(r"[^\w]+", " ", s.lower(), flags=re.UNICODE).strip()
+                )
+                if (tnorm and (q_norm in tnorm or tnorm in q_norm)) or syn_match or q in term.definition.lower():
                     hits.append({
                         "source": "term",
                         "name": term.name,
@@ -240,24 +302,25 @@ class CertifiedContextMCPServer:
                     })
             for line in (self.arm.system_instruction or "").splitlines():
                 stripped = line.strip()
-                if stripped.startswith(("-", "*")) and (q in stripped.lower() or q_norm in re.sub(r"[^a-z0-9]+", " ", stripped.lower())):
+                if stripped.startswith(("-", "*")) and (
+                    q in stripped.lower()
+                    or q_norm in re.sub(r"[^\w]+", " ", stripped.lower(), flags=re.UNICODE)
+                ):
                     hits.append({"source": "rule", "rule": stripped})
-            return {"arm_id": self.arm.arm_id, "query": args.get("name"), "matches": hits}
+            return {"arm_id": self.active_arm_id, "query": raw_name, "matches": hits}
 
         if name == "get_join_path":
-            t1 = str(args.get("from_table") or "").strip().lower()
-            if not t1:
-                raise ValueError("get_join_path requires a non-empty 'from_table' string")
-            t2 = str(args.get("to_table") or "").strip().lower()
+            t1 = self._require_str(args.get("from_table"), "get_join_path 'from_table'", required=True).lower()
+            t2 = self._require_str(args.get("to_table"), "get_join_path 'to_table'", required=False).lower()
             found = []
             for rel in self.arm.relationships:
-                text = json.dumps(rel).lower()
+                text = json.dumps(rel, ensure_ascii=False).lower()
                 if t1 in text and (not t2 or t2 in text):
                     found.append(rel)
-            return {"arm_id": self.arm.arm_id, "relationships": found}
+            return {"arm_id": self.active_arm_id, "relationships": found}
 
         if name == "list_rules":
-            topic = str(args.get("topic") or "").strip().lower()
+            topic = self._require_str(args.get("topic"), "list_rules 'topic'", required=False).lower()
             lines = [
                 line.strip()
                 for line in (self.arm.system_instruction or "").splitlines()
@@ -265,21 +328,23 @@ class CertifiedContextMCPServer:
             ]
             if topic:
                 lines = [rule for rule in lines if topic in rule.lower()]
-            return {"arm_id": self.arm.arm_id, "rules": lines}
+            return {"arm_id": self.active_arm_id, "rules": lines}
 
         if name == "lookup_verified_example":
-            q = str(args.get("question") or "").strip()
-            if not q:
-                raise ValueError("lookup_verified_example requires a non-empty 'question' string")
+            q = self._require_str(args.get("question"), "lookup_verified_example 'question'", required=True)
             limit = self._parse_limit(args.get("limit"), 3)
             q_toks = self._tokens(q)
+            q_low = q.lower()
             ranked: list[tuple[int, dict[str, str]]] = []
             for ex in self.arm.examples:
+                ex_low = ex.question.lower()
                 overlap = len(q_toks & self._tokens(ex.question))
+                if q_low in ex_low or ex_low in q_low:
+                    overlap += 5
                 if overlap > 0:
                     ranked.append((overlap, {"question": ex.question, "sql": ex.sql}))
             ranked.sort(key=lambda pair: -pair[0])
-            return {"arm_id": self.arm.arm_id, "examples": [item for _, item in ranked[:limit]]}
+            return {"arm_id": self.active_arm_id, "examples": [item for _, item in ranked[:limit]]}
 
         if name == "get_attestation_status":
             att = self.attestation or {}
@@ -293,7 +358,7 @@ class CertifiedContextMCPServer:
                 integrity_ok=self.attestation_verified,
             )
             return {
-                "arm_id": matched_arm_id,
+                "arm_id": matched_arm_id if arm_matches is True else self.active_arm_id,
                 "db_configured": bool(self.db),
                 "has_attestation": self.attestation is not None,
                 "attestation_verified": self.attestation_verified,
@@ -318,7 +383,9 @@ class CertifiedContextMCPServer:
         is_notification = "id" not in msg
         req_id = msg.get("id")
         if not is_notification and req_id is not None and (
-            isinstance(req_id, bool) or not isinstance(req_id, (str, int, float))
+            isinstance(req_id, bool)
+            or not isinstance(req_id, (str, int, float))
+            or (isinstance(req_id, float) and not math.isfinite(req_id))
         ):
             return {
                 "jsonrpc": "2.0",
@@ -376,7 +443,7 @@ class CertifiedContextMCPServer:
                     "serverInfo": {
                         "name": "contextlift-mcp",
                         "version": __version__,
-                        "arm_id": self.arm.arm_id,
+                        "arm_id": self.active_arm_id,
                     },
                 },
             }
@@ -405,12 +472,12 @@ class CertifiedContextMCPServer:
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "content": [{"type": "text", "text": json.dumps(result_obj, indent=2)}],
+                        "content": [{"type": "text", "text": json.dumps(result_obj, indent=2, allow_nan=False)}],
                         "structuredContent": result_obj,
                         "isError": False,
                     },
                 }
-            except (KeyError, ValueError) as exc:
+            except (KeyError, ValueError, OverflowError) as exc:
                 self._audit({"method": "tools/call", "tool": tname, "ok": False, "error": str(exc)})
                 return {
                     "jsonrpc": "2.0",
@@ -425,7 +492,7 @@ class CertifiedContextMCPServer:
         }
 
     def _write_frame(self, writer: BinaryIO, resp: dict[str, Any], *, framed: bool) -> None:
-        encoded = json.dumps(resp).encode("utf-8")
+        encoded = json.dumps(resp, allow_nan=False).encode("utf-8")
         if framed:
             writer.write(f"Content-Length: {len(encoded)}\r\n\r\n".encode("ascii") + encoded)
         else:
@@ -477,7 +544,10 @@ class CertifiedContextMCPServer:
                 cur_line = line
                 header_count = 0
                 while True:
-                    if not cur_line or cur_line in (b"\r\n", b"\n"):
+                    if not cur_line:
+                        header_err = "unexpected EOF before end of headers"
+                        break
+                    if cur_line in (b"\r\n", b"\n"):
                         break
                     header_count += 1
                     if header_count > MAX_HEADER_COUNT:
@@ -520,9 +590,7 @@ class CertifiedContextMCPServer:
                         framed=True,
                     )
                     break
-                try:
-                    length = int(raw_len)
-                except ValueError:
+                if not re.fullmatch(rb"(?:0|[1-9][0-9]*)", raw_len):
                     self._write_frame(
                         writer,
                         {
@@ -533,6 +601,7 @@ class CertifiedContextMCPServer:
                         framed=True,
                     )
                     break
+                length = int(raw_len)
                 if length < 0 or length > MAX_CONTENT_LENGTH_BYTES:
                     self._write_frame(
                         writer,
@@ -571,7 +640,7 @@ class CertifiedContextMCPServer:
                 raw = stripped
 
             try:
-                msg = json.loads(raw.decode("utf-8"))
+                msg = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
             except ValueError as exc:
                 resp: dict[str, Any] | None = {
                     "jsonrpc": "2.0",

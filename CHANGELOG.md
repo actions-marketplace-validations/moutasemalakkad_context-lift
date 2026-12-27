@@ -12,6 +12,26 @@ themselves rather than a story about them.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-27
+
+Security, statistical calibration, CI/CD, and developer-experience patch release on PyPI: <https://pypi.org/project/contextlift/0.4.1/> (paired with `pytest-sql-eval` 0.1.1).
+
+### Added
+
+- **CI exporters and enterprise CLI ergonomics**: JUnit XML export (`--junit-out` on `gate` and `round`), SARIF v2.1.0 export (`--format sarif` on `lint` and `scan`), `--key-id` on `round` (with `CONTEXTLIFT_KEY_ID` fallback) for HMAC key rotation, `policy.max_gate_defects` merge-gate support, and dark-mode styling (`prefers-color-scheme: dark`) in `verdict.html` and `steward_review.html`.
+- **Gwet's AC1 standard error and 95% profile-likelihood interval**: `steward_review.compute_human_model_agreement` now emits `gwet_ac1_se` and `gwet_ac1_ci` alongside multinomial profile-likelihood 95% intervals for Cohen's kappa.
+- **Packaging and workflow hardening**: pinned all third-party GitHub Actions in `action.yml` and `.github/workflows/*.yml` to 40-character commit SHAs, synced `contextlift-pr-gate.yml` inputs with `action.yml`, exposed `failed`/`gate-json`/`round-json` and conditional `attestation-json` outputs in `action.yml`, added Python 3.14 support, added optional warehouse extras (`[duckdb]`, `[postgres]`, `[snowflake]`, `[bigquery]`) and `NOTICE` to `packages/pytest-sql-eval`, and added `CHANGELOG.md` + `verdict.html` version freshness gates to `release.yml`.
+
+### Security
+
+- **Fail-closed SQL read-only guard (`executor.py`)**: handled bare `\r` and Unicode line-break comment terminators across `--`, `#`, and `//`; rejected NUL, zero-width (`Cf`), and non-whitespace control characters outside literals; expanded DuckDB, Snowflake, Databricks, PostgreSQL, and SQLite blocklists (including quoted-path replacement scans, `json_execute_serialized_sql`, `DIRECTORY(@stage)`, `IDENTIFIER(...)`, `AI_*`, `pg_user_mapping`, `pg_sleep`, `fts3_tokenizer`, `edit`); fixed parenthesized FROM-list bypasses, `SELECT * INTO`, CTE dialect propagation, and dialect-agnostic triple-quote desync; switched `PostgresExecutor` to `SET TRANSACTION READ ONLY`.
+- **Attestation, MCP, config, SSRF, HTML, CSV, and secret-scan hardening**: closed fail-open edge cases in `attest.py` (revoked keyring fallback, malformed `CONTEXTLIFT_VERIFY_KEYS`, `null` `spec_sha256`, invalid `key_id`, strict JSON rejecting `NaN` and duplicate keys, timezone-aware timestamps, and strict `certification_status` checks); hardened `mcp_server.py` against `NaN`/`Infinity`, `limit: 1e999`, malformed `Content-Length`, and non-string tool args; enforced strict bounds and untrusted `max_bytes` caps in `config.py`; failed closed on empty/unparseable DNS results, URL userinfo, and `*.metadata.goog` in `openai_compat.py`; routed all remaining `bundle.py` manifest reads through `_safe_run_copy` and HTML-escaped `_holdout_badge`; replaced `script-src 'unsafe-inline'` in `steward_review.html` with a SHA-256 script digest; added strict zero-JS CSP to static site pages in `scripts/build_site.py`; closed formula-escaping gaps in `csv_safe.py` and `diff_review.py`; expanded `secret_scan.py` from 29 to 39 patterns.
+
+### Fixed
+
+- **Statistical calibration and oracle-defect exclusions**: excluded 0-row and truncated golds unconditionally across `REFUSED`, `PRED_ERROR`, and `PRED_ROW_CAP_EXCEEDED` in `harness.py` so both arms share identical denominators; made `cluster_sign_flip_p` permutation-invariant; regularized fractional `cluster_paired_interval` (0/277 severe undercoverage regimes across 10,000-trial Monte Carlo sweeps); added Korn-Graubard small-df scaling and rare-event `deff` shrinkage to `clustered_proportion` (all 220 clustered regimes `>= 95.18%` coverage); replaced collapsing Cohen's kappa Wald intervals with multinomial profile-likelihood 95% CIs; fixed `power.can_resolve` monotonicity at 97 to 99 pts and caught multi-column trivial+NULL rows in `gate._is_degenerate`.
+- **CLI, compiler, SARIF, and onboarding polish**: mapped SARIF `REFUSE` findings to `"error"`; fixed `init` -> immediate `xray`, `init` pilot default `reps: 1`, `demo` follow-up `--workspace` wiring and idempotent workspace reset, `export-otel --input round.json` safety derivation, `verify-attestation --spec` drift diagnostics, `compile` compound `CASE WHEN` rewriting + Unicode slugs + multi-schema `dbt-yaml` disambiguation + Ossie data types, `mcp_server` undescribed columns and Unicode metric lookup, local loopback `$0.00/call` Ollama/vLLM pricing, `lint` single-quoted enum literals, `estate_shape_tables_of` unqualified tables, and `round` holdout ledger protection on `INVALID` runs.
+
 ## [0.4.0] - 2026-12-16
 
 "Pick, don't write" release on PyPI: <https://pypi.org/project/contextlift/0.4.0/>

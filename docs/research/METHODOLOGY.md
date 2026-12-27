@@ -116,8 +116,9 @@ this section claimed: single-database execution match scores too HIGH.
 
 The judge keeps a reason to exist, a narrower one. Execution match can still
 produce false negatives from the comparator's own choices rather than from SQL
-semantics: column names are ignored, types are not coerced, floats round to 4
-decimals (§2). No one has measured that rate, in this repo or in the paper. Read
+semantics: column names are ignored, types are not coerced, and floats use
+relative tolerance `1e-5` (`abs_tol=1e-12`, while exact integers and `Decimal`
+values stay exact; updated from early v0.1 4-decimal rounding). No one has measured that rate, in this repo or in the paper. Read
 the judge as a hedge against our comparator, not as a fix for a number from the
 literature, and read the one-sidedness below knowing the metric's published bias
 is already upward.
@@ -156,11 +157,14 @@ executor and flags:
 | `NO_ACCESS` | the platform refused the call (403); whoever owns the policy fixes it |
 | `TABLE_GONE` | names a table that no longer exists; drop the gold |
 | `ZERO_ROWS` | returns no rows (often a wrong filter or stale data) |
-| `DEGENERATE` | a single trivial cell (NULL or 0) |
+| `DEGENERATE` | a single trivial cell (NULL or 0), or a 1-row multi-column result of trivial cells with NULL |
 | `TRUNCATED` | hit the executor row cap |
 | `UNSTABLE` | two runs returned different rows (opt-in; doubles cost) |
 | `CROSS_PROJECT` | names a project `--db` does not read |
 | `WHOLE_ROW` | the outermost query is `SELECT *`: a browse, not a question |
+| `TIMEOUT` | exceeded `--timeout` seconds during read-only execution |
+| `LIMIT_NO_ORDER` | top-N `LIMIT` without `ORDER BY`, making returned rows nondeterministic |
+| `TEXT_NUMERIC_SORT` | `MIN`/`MAX`/`ORDER BY` over a numeric value stored in a text column |
 | `MISSING_LITERAL` | the question omits a business CODE the gold filters on. A warning: omitting it is what `--rules-in-context` is for |
 | `MISSING_PARAMETER` | the question omits a PARAMETER the gold filters on - a date, a period, an id. A defect: no context can supply which month was meant, so the gold is wrong in both arms forever |
 
@@ -481,10 +485,14 @@ question share that question's difficulty, so pooled discordant counts
 overstate the independent evidence (measured on real data: 10 pooled
 discordant pairs collapsed to 5 under question-level majority vote, and one
 question that flipped in opposite directions across reps contributed two
-pooled "observations" of pure noise). The report therefore prints the
-clustered-by-question test beside the pooled one; treat the clustered line
-as the number to defend. Ties (a question flipping in exactly half its reps)
-abstain from the clustered test.
+pooled "observations" of pure noise). For `K > 1` runs, v0.4 `ablate` therefore
+prints a question-clustered line using an exact sign-flip permutation test
+(`cluster_sign_flip_p`, exact up to 18 nonzero pairs and deterministic seeded
+Monte Carlo above that), `cluster_paired_interval`, and Rao-Scott clustered
+marginal CIs (`n_eff`) beside the pooled summary; treat the clustered line as
+the number to defend. Questions with exact zero net difference across reps
+contribute `0` to the sign-flip statistic while staying in the question
+denominator `n`.
 
 **A comparison with no resolution still has something to report.** When no
 answer is correct in either arm, or no question changes correctness, McNemar

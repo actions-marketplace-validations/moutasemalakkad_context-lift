@@ -282,7 +282,7 @@ def run_init(
             "golds: golds.csv\n"
             "workspace: .contextlift\n"
             "timeout: 60\n"
-            "reps: 3\n"
+            "reps: 1  # pilot default; raise to 3 for production CI rounds\n"
             "policy:\n"
             "  min_lift: 0.0\n"
             "  max_regressions: 0\n"
@@ -302,15 +302,26 @@ def run_init(
         + (f" --dbt {q_dbt}" if detected_dbt else "")
         + (f" --db {q_db}" if safe_db else "")
     )
-    review_cmd = (
-        "contextlift review --sheet review/review.csv --html"
-        + (f" --db {q_db}" if safe_db else "")
-        if candidates
-        else "contextlift review --candidates candidates.csv --out review/ && contextlift review --sheet review/review.csv --html"
-    )
+    if candidates:
+        review_cmd = (
+            "contextlift review --sheet review/review.csv --html"
+            + (f" --db {q_db}" if safe_db else "")
+        )
+    elif safe_db:
+        review_cmd = (
+            f"contextlift xray --db {q_db} --out xray/forks.csv"
+            " && contextlift review --candidates xray/forks.csv --out review/"
+            f" && contextlift review --sheet review/review.csv --html --db {q_db}"
+        )
+    else:
+        review_cmd = (
+            "contextlift review --candidates xray/forks.csv --out review/"
+            " && contextlift review --sheet review/review.csv --html"
+        )
     round_cmd = (
         f"contextlift --workspace .contextlift round --spec {q_spec} --golds golds.csv"
         + (f" --db {q_db}" if safe_db else "")
+        + " --runner openai:gpt-4.1-mini --budget 5"
     )
 
     return InitResult(

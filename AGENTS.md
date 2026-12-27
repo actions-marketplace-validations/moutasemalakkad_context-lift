@@ -30,5 +30,5 @@ contextlift gate --db warehouse.duckdb --golds golds.csv --timeout 60 --clean-ou
 contextlift split --golds golds_clean.csv --out-curate-csv curate.csv --out-holdout-csv holdout.csv
 contextlift round --db warehouse.duckdb --spec spec/ --golds golds_clean.csv --runner ... --budget 5 --out round.json --attestation-out .contextlift/attestation.json
 contextlift bundle && contextlift pr-summary --report round.json
-contextlift serve-mcp --spec spec/ --attestation .contextlift/attestation.json --require-signature
+contextlift serve-mcp --spec spec/ --attestation .contextlift/attestation.json --require-signature --require-certified
 ```

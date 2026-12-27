@@ -89,6 +89,7 @@ VALID_POLICY_KEYS = frozenset({
     "min_lift",
     "min_ci_low",
     "max_regressions",
+    "max_gate_defects",
     "max_holdout_reads",
     "min_holdout_n",
     "min_k_reps",
@@ -127,10 +128,11 @@ def validate_policy_config(policy: Any) -> dict[str, Any]:
     for fkey in ("max_cost_delta_usd", "max_latency_delta_ms"):
         if fkey in policy and policy[fkey] is not None:
             _validate_finite_number(policy[fkey], fkey, non_negative=True)
-    if "max_regressions" in policy and policy["max_regressions"] is not None:
-        val = policy["max_regressions"]
-        if isinstance(val, bool) or not isinstance(val, int) or val < 0:
-            raise ValueError(f"policy.max_regressions must be a non-negative integer, got {val!r}")
+    for non_neg_ikey in ("max_regressions", "max_gate_defects"):
+        if non_neg_ikey in policy and policy[non_neg_ikey] is not None:
+            val = policy[non_neg_ikey]
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ValueError(f"policy.{non_neg_ikey} must be a non-negative integer, got {val!r}")
     for pos_ikey in ("max_holdout_reads", "min_holdout_n", "min_k_reps"):
         if pos_ikey in policy and policy[pos_ikey] is not None:
             val = policy[pos_ikey]
@@ -252,6 +254,14 @@ def evaluate_policy(metrics: dict[str, Any], policy: dict[str, Any] | None) -> d
         if broke > max_reg:
             violations.append(
                 f"max_regressions: context broke {broke} question(s), exceeding policy maximum {max_reg}"
+            )
+
+    if "max_gate_defects" in policy and policy["max_gate_defects"] is not None:
+        max_gd = int(policy["max_gate_defects"])
+        gate_defects = int(metrics.get("gate_defects") or 0)
+        if gate_defects > max_gd:
+            violations.append(
+                f"max_gate_defects: answer key had {gate_defects} gate defect(s), exceeding policy maximum {max_gd}"
             )
 
     if "max_cost_delta_usd" in policy and policy["max_cost_delta_usd"] is not None:
@@ -442,7 +452,9 @@ def build_attestation(
         body["content_sha256"] = digest
 
     if resolved_key:
-        clean_key_id = str(key_id or "default")
+        clean_key_id = str(key_id if key_id is not None else "default").strip()
+        if not clean_key_id or "|" in clean_key_id or any(c.isspace() or ord(c) < 32 for c in clean_key_id):
+            raise ValueError(f"invalid attestation key_id: {key_id!r}")
         sig_payload = f"v2|hmac-sha256|{clean_key_id}|{digest}".encode("utf-8")
         sig = hmac.new(
             resolved_key.encode("utf-8"),
@@ -473,9 +485,9 @@ def certification_status(
          HMAC-SHA256 signature (unkeyed local SHA-256 alone cannot certify),
       3. The loaded spec/arm matches the attested arm and spec hash (`arm_matches is True`),
       4. The measured verdict is `REAL GAIN`, with scored held-out questions,
-         fresh holdout (`holdout_reads <= 1` and not forced), clean lint/leak/gate
+         fresh holdout (`holdout_reads == 1` and not forced), clean lint/leak/gate
          checks, and non-regression safety, and
-      5. Any configured merge policy passed (`policy.passed` is not False).
+      5. Any configured merge policy passed (`policy.passed is True`).
     """
     if not attestation:
         return False, "no attestation provided"
@@ -492,28 +504,37 @@ def certification_status(
         )
     if arm_matches is not True:
         return False, "spec modified since attestation"
-    metrics = attestation.get("metrics") or {}
+    metrics = attestation.get("metrics")
+    if not isinstance(metrics, dict):
+        return False, "attestation is missing metrics block"
     verdict = str(metrics.get("verdict") or "UNKNOWN").strip()
     if verdict.upper() != "REAL GAIN":
         return False, f"verdict is {verdict} (requires REAL GAIN)"
-    if "holdout_n" in metrics and int(metrics.get("holdout_n") or 0) <= 0:
+    raw_hn = metrics.get("holdout_n")
+    if isinstance(raw_hn, bool) or not isinstance(raw_hn, int) or raw_hn <= 0:
         return False, "round has 0 scored held-out questions"
-    h_reads = int(metrics.get("holdout_reads") or 0)
+    raw_hr = metrics.get("holdout_reads")
     h_forced = bool(metrics.get("holdout_forced", False))
-    if h_reads > 1 or h_forced:
-        reads_disp = max(h_reads, 2 if h_forced else h_reads)
+    if isinstance(raw_hr, bool) or not isinstance(raw_hr, int):
+        return False, "attestation is missing a valid holdout_reads count"
+    if raw_hr > 1 or h_forced:
+        reads_disp = max(raw_hr, 2 if h_forced else raw_hr)
         return False, f"holdout read {reads_disp} times (forced)"
-    if metrics.get("leak_clean") is False:
+    if raw_hr != 1:
+        return False, f"holdout was not read exactly once (holdout_reads={raw_hr})"
+    if metrics.get("leak_clean") is not True:
         return False, "leakage gate failed"
-    if metrics.get("lint_clean") is False:
+    if metrics.get("lint_clean") is not True:
         return False, "context lint recorded hard refusal(s)"
-    if int(metrics.get("gate_defects") or 0) > 0:
-        return False, f"answer key had {int(metrics.get('gate_defects') or 0)} gate defect(s)"
+    raw_gd = metrics.get("gate_defects", 0)
+    if isinstance(raw_gd, bool) or not isinstance(raw_gd, int) or raw_gd != 0:
+        return False, f"answer key had {raw_gd} gate defect(s)"
     if str(metrics.get("safety") or "").strip().upper() == "REGRESSION":
         return False, "safety status is REGRESSION"
-    policy = attestation.get("policy") or {}
-    if policy.get("passed") is False:
-        return False, "merge policy failed"
+    if "policy" in attestation and attestation["policy"] is not None:
+        policy = attestation["policy"]
+        if not isinstance(policy, dict) or policy.get("passed") is not True:
+            return False, "merge policy failed"
     return True, "certified"
 
 
@@ -568,8 +589,10 @@ def attestation_spec_match(
         matched_arm_id = att_arm
 
     sha_ok = True
-    if att_spec_sha and current_spec_sha:
-        sha_ok = hmac.compare_digest(str(current_spec_sha), str(att_spec_sha))
+    if current_spec_sha:
+        sha_ok = bool(att_spec_sha) and hmac.compare_digest(
+            str(current_spec_sha), str(att_spec_sha)
+        )
 
     return bool(id_ok and sha_ok), current_spec_sha, att_spec_sha, matched_arm_id
 
@@ -578,28 +601,69 @@ def write_attestation(attestation: dict[str, Any], path: str | pathlib.Path) -> 
     return atomic_write_json(path, attestation, indent=2)
 
 
-def parse_verify_keyring(raw: str | None = None) -> dict[str, str]:
-    """Parse `CONTEXTLIFT_VERIFY_KEYS` (JSON object or comma-separated `kid=secret` pairs)."""
+def _strict_json_object_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise ValueError(f"duplicate JSON key: {k!r}")
+        out[k] = v
+    return out
+
+
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"non-standard JSON constant not allowed: {token}")
+
+
+def _load_strict_json(path: str | pathlib.Path) -> Any:
+    return json.loads(
+        pathlib.Path(path).read_text(encoding="utf-8"),
+        parse_constant=_reject_json_constant,
+        object_pairs_hook=_strict_json_object_pairs,
+    )
+
+
+def _parse_verify_keyring_strict(raw: str | None = None) -> tuple[dict[str, str], str | None]:
+    """Parse `CONTEXTLIFT_VERIFY_KEYS`, returning `(keyring, error)` fail-closed."""
     text = (os.environ.get("CONTEXTLIFT_VERIFY_KEYS") if raw is None else raw) or ""
     text = text.strip()
     if not text:
-        return {}
+        return {}, None
     if text.startswith("{"):
         try:
             loaded = json.loads(text)
-        except ValueError:
-            return {}
-        if isinstance(loaded, dict):
-            return {str(k): str(v) for k, v in loaded.items() if str(k) and isinstance(v, str) and v}
-        return {}
-    keyring: dict[str, str] = {}
+        except ValueError as exc:
+            return {}, f"malformed JSON in CONTEXTLIFT_VERIFY_KEYS: {exc}"
+        if not isinstance(loaded, dict):
+            return {}, "CONTEXTLIFT_VERIFY_KEYS JSON must be an object mapping key_id to secret"
+        keyring = {
+            str(k).strip(): v
+            for k, v in loaded.items()
+            if str(k).strip() and isinstance(v, str) and v
+        }
+        if not keyring:
+            return {}, "CONTEXTLIFT_VERIFY_KEYS JSON object contains no valid key_id:secret pairs"
+        return keyring, None
+    keyring = {}
     for entry in text.split(","):
-        if "=" in entry:
-            kid, secret = entry.split("=", 1)
-            kid = kid.strip()
-            secret = secret.strip()
-            if kid and secret:
-                keyring[kid] = secret
+        part = entry.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            return {}, f"malformed CONTEXTLIFT_VERIFY_KEYS entry (expected key_id=secret): {part!r}"
+        kid, secret = part.split("=", 1)
+        kid = kid.strip()
+        secret = secret.strip()
+        if not kid or not secret:
+            return {}, f"malformed CONTEXTLIFT_VERIFY_KEYS entry (empty key_id or secret): {part!r}"
+        keyring[kid] = secret
+    if not keyring:
+        return {}, "CONTEXTLIFT_VERIFY_KEYS contains no valid key_id=secret pairs"
+    return keyring, None
+
+
+def parse_verify_keyring(raw: str | None = None) -> dict[str, str]:
+    """Parse `CONTEXTLIFT_VERIFY_KEYS` (JSON object or comma-separated `kid=secret` pairs)."""
+    keyring, _err = _parse_verify_keyring_strict(raw)
     return keyring
 
 
@@ -607,15 +671,22 @@ def _parse_verify_keyring() -> dict[str, str]:
     return parse_verify_keyring()
 
 
-def _resolve_verify_key(sign_key: str | None, key_id: str | None) -> str | None:
+def _resolve_verify_key(sign_key: str | None, key_id: str | None) -> tuple[str | None, str | None]:
+    """Resolve verification secret and optional keyring configuration error.
+
+    When `CONTEXTLIFT_VERIFY_KEYS` is configured, fail closed on malformed values
+    or unknown/revoked key_ids instead of falling back to `CONTEXTLIFT_SIGN_KEY`.
+    """
     if sign_key is not None:
-        return sign_key or None
-    keyring = _parse_verify_keyring()
-    if keyring:
+        return (sign_key or None), None
+    raw_ring = (os.environ.get("CONTEXTLIFT_VERIFY_KEYS") or "").strip()
+    if raw_ring:
+        keyring, ring_err = _parse_verify_keyring_strict(raw_ring)
+        if ring_err:
+            return None, ring_err
         kid = str(key_id or "default")
-        if kid in keyring:
-            return keyring[kid]
-    return os.environ.get("CONTEXTLIFT_SIGN_KEY") or None
+        return keyring.get(kid), None
+    return (os.environ.get("CONTEXTLIFT_SIGN_KEY") or None), None
 
 
 def _parse_iso_utc(value: Any) -> dt.datetime | None:
@@ -629,7 +700,7 @@ def _parse_iso_utc(value: Any) -> dt.datetime | None:
     except ValueError:
         return None
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=dt.timezone.utc)
+        return None
     return parsed.astimezone(dt.timezone.utc)
 
 
@@ -645,7 +716,7 @@ def verify_attestation(
     optional hash chain, and optional attestation freshness TTL."""
     if isinstance(source, (str, pathlib.Path)):
         try:
-            data = json.loads(pathlib.Path(source).read_text(encoding="utf-8"))
+            data = _load_strict_json(source)
         except (OSError, ValueError) as exc:
             return False, [f"invalid attestation JSON ({source}): {exc}"]
     elif isinstance(source, dict):
@@ -672,27 +743,34 @@ def verify_attestation(
                 )
 
     if max_age_seconds is not None:
-        if isinstance(max_age_seconds, bool) or not math.isfinite(float(max_age_seconds)) or float(max_age_seconds) <= 0:
+        parsed_max_age: float | None = None
+        if not isinstance(max_age_seconds, bool):
+            try:
+                parsed_max_age = float(max_age_seconds)
+            except (TypeError, ValueError):
+                parsed_max_age = None
+        if parsed_max_age is None or not math.isfinite(parsed_max_age) or parsed_max_age <= 0:
             errors.append(f"invalid max_age_seconds: {max_age_seconds!r}")
         else:
             ts = _parse_iso_utc(data.get("timestamp"))
             if ts is None:
-                errors.append("attestation is missing a valid ISO-8601 timestamp for freshness check")
+                errors.append("attestation is missing a valid timezone-aware ISO-8601 timestamp for freshness check")
             else:
                 age = (dt.datetime.now(dt.timezone.utc) - ts).total_seconds()
-                if age > float(max_age_seconds):
+                skew_limit = min(300.0, parsed_max_age)
+                if age > parsed_max_age:
                     errors.append(
-                        f"attestation expired: age {int(age)}s exceeds max_age_seconds={int(max_age_seconds)}s"
+                        f"attestation expired: age {int(age)}s exceeds max_age_seconds={int(parsed_max_age)}s"
                     )
-                elif age < -300.0:
+                elif age < -skew_limit:
                     errors.append(
-                        f"attestation timestamp is {-int(age)}s in the future (exceeds 300s clock skew limit)"
+                        f"attestation timestamp is {-int(age)}s in the future (exceeds {int(skew_limit)}s clock skew limit)"
                     )
 
     if prev_attestation is not None:
         if isinstance(prev_attestation, (str, pathlib.Path)):
             try:
-                prev_data = json.loads(pathlib.Path(prev_attestation).read_text(encoding="utf-8"))
+                prev_data = _load_strict_json(prev_attestation)
             except (OSError, ValueError) as exc:
                 errors.append(f"invalid previous attestation JSON ({prev_attestation}): {exc}")
                 prev_data = None
@@ -713,25 +791,37 @@ def verify_attestation(
                 )
 
     sig_block = data.get("signature")
+    if isinstance(sig_block, dict):
+        try:
+            _canonical_json(sig_block)
+        except ValueError as exc:
+            errors.append(f"non-canonical signature block: {exc}")
     key_id = sig_block.get("key_id") if isinstance(sig_block, dict) else None
-    resolved_key = _resolve_verify_key(sign_key, key_id)
+    resolved_key, keyring_err = _resolve_verify_key(sign_key, key_id)
+    if keyring_err:
+        errors.append(keyring_err)
 
-    if require_signature and resolved_key is None:
-        errors.append("cannot satisfy --require-signature without --sign-key, CONTEXTLIFT_SIGN_KEY, or CONTEXTLIFT_VERIFY_KEYS")
+    has_keyring_env = bool((os.environ.get("CONTEXTLIFT_VERIFY_KEYS") or "").strip()) and sign_key is None
+    if require_signature and resolved_key is None and not keyring_err:
+        if has_keyring_env and key_id:
+            errors.append(f"key_id {key_id!r} not found in CONTEXTLIFT_VERIFY_KEYS")
+        else:
+            errors.append("cannot satisfy --require-signature without --sign-key, CONTEXTLIFT_SIGN_KEY, or CONTEXTLIFT_VERIFY_KEYS")
 
     if not isinstance(sig_block, dict):
         if require_signature:
             errors.append("attestation is unsigned (--require-signature set)")
-        elif resolved_key is not None:
-            errors.append("attestation is unsigned but a signing key is configured")
+        elif resolved_key is not None or has_keyring_env:
+            errors.append("attestation is unsigned but a signing/verification key is configured")
     else:
         alg = sig_block.get("algorithm")
         if alg != "hmac-sha256":
             errors.append(f"unsupported signature algorithm: {alg!r}")
         elif resolved_key is None:
-            errors.append(
-                "attestation is signed but no --sign-key, CONTEXTLIFT_SIGN_KEY, or matching CONTEXTLIFT_VERIFY_KEYS entry was provided"
-            )
+            if not keyring_err:
+                errors.append(
+                    "attestation is signed but no --sign-key, CONTEXTLIFT_SIGN_KEY, or matching CONTEXTLIFT_VERIFY_KEYS entry was provided"
+                )
         else:
             claimed_sig = str(sig_block.get("hmac_sha256") or "")
             sig_ver = sig_block.get("version")
@@ -739,14 +829,21 @@ def verify_attestation(
                 kid = str(sig_block.get("key_id") or "default")
                 payload_bytes = f"v2|{alg}|{kid}|{claimed_sha}".encode("utf-8")
             else:
-                payload_bytes = claimed_sha.encode("utf-8")
-            expected_sig = hmac.new(
-                resolved_key.encode("utf-8"),
-                payload_bytes,
-                hashlib.sha256,
-            ).hexdigest()
-            if not hmac.compare_digest(claimed_sig.encode("utf-8"), expected_sig.encode("utf-8")):
-                errors.append("invalid HMAC-SHA256 signature")
+                if sig_block.get("key_id") not in (None, "", "default"):
+                    errors.append(
+                        f"legacy v1 signature cannot assert non-default key_id {sig_block.get('key_id')!r}"
+                    )
+                    payload_bytes = b""
+                else:
+                    payload_bytes = claimed_sha.encode("utf-8")
+            if payload_bytes:
+                expected_sig = hmac.new(
+                    resolved_key.encode("utf-8"),
+                    payload_bytes,
+                    hashlib.sha256,
+                ).hexdigest()
+                if not hmac.compare_digest(claimed_sig.encode("utf-8"), expected_sig.encode("utf-8")):
+                    errors.append("invalid HMAC-SHA256 signature")
 
     return (not errors), errors
 
@@ -947,7 +1044,7 @@ def build_otel_export(
         verdict = str(raw_verdict or "UNKNOWN")
         if raw_safety:
             safety = str(raw_safety)
-        elif is_ablate_like:
+        elif is_ablate_like or holdout_n > 0 or (fixed + broke) > 0:
             safety = safety_word(fixed, broke, None, holdout_n)[0]
         else:
             safety = "UNKNOWN"

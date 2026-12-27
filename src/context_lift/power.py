@@ -408,11 +408,13 @@ def can_resolve(n: int, target_points: float = DEFAULT_TARGET_POINTS,
         raise ValueError(f"break_rate must be in [0, 0.5], got {break_rate}")
     best_case = power(n, *rates_for(target_points, 0.0), alpha=alpha)
     # Infeasible target/break_rate combination (fix_rate + break_rate > 1):
-    # allow only synthetic total-effect target_points == 100 at the default
-    # break_rate (where zero breaks is the unique physically feasible rate).
+    # when using the default (or smaller) break_rate assumption, clamp to the
+    # maximum physically feasible break rate so power stays monotone in target
+    # across 96..100%. Larger explicit break_rate assumptions remain infeasible.
     if target_points / 100.0 + 2.0 * break_rate > 1.0 + 1e-12:
-        if target_points >= 100.0 and break_rate <= DEFAULT_BREAK_RATE:
-            reached = best_case
+        if break_rate <= DEFAULT_BREAK_RATE:
+            eff_br = max(0.0, (1.0 - target_points / 100.0) / 2.0)
+            reached = power(n, *rates_for(target_points, eff_br), alpha=alpha)
         else:
             return False, 0.0, best_case
     else:

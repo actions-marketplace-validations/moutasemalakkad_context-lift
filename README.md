@@ -27,7 +27,7 @@ pip install "contextlift[duckdb,yaml]"  # extras: [bigquery] [postgres] [snowfla
 ## 1 &nbsp; X-ray your database &amp; lint what you have
 `30 seconds` &nbsp; `$0` &nbsp; `0 LLM calls`
 
-Start without writing a single test question. `contextlift xray` scans your database read-only for concrete traps where two plausible SQL queries return different live answers:
+Start without writing a single test question. `contextlift xray` scans your database read-only for concrete traps where two plausible SQL queries return different live answers (example from a clone of this repo):
 ```console
 $ contextlift xray --db examples/kaggledbqa/GeoNuclearData.sqlite --golds examples/kaggledbqa/GeoNuclearData.json
 
@@ -59,7 +59,7 @@ For **zero-gold paired comparison**, `review --diff` runs both arms read-only, s
 contextlift review --sheet diff_review/diff.csv --import-decisions decisions.json --verdict
 # Option B: audit a gold set (17 defect classes) and seal a holdout split:
 contextlift gate --db warehouse.duckdb --golds golds.csv --clean-out golds_clean.csv
-contextlift split --golds golds_clean.csv   # writes curate/holdout IDs to .contextlift/ (auto-read by round)
+contextlift split --golds golds_clean.csv   # with init's contextlift.yaml (or --workspace .contextlift), auto-read by round
 ```
 
 ## 3 &nbsp; Prove a change on real SQL &amp; gate PRs
@@ -72,7 +72,7 @@ export CONTEXTLIFT_SIGN_KEY="$(openssl rand -hex 32)"         # signs .contextli
 contextlift round --db warehouse.duckdb --spec spec/ --golds golds_clean.csv \
   --runner openai:gpt-4.1 --target-lift 50 --budget 5 \
   --out round.json --attestation-out .contextlift/attestation.json  # 50-pt pilot floor (small sets expect UNDERPOWERED); $5 cap
-contextlift bundle                                            # writes .contextlift/verdict.html
+contextlift bundle                                            # writes .contextlift/verdict.html (uses init's workspace)
 contextlift pr-summary --report round.json                    # prints the PR comment below
 ```
 <img alt="The pull-request comment: verdict, held-out lift with its interval, questions fixed and broken, Conflict Radar, cost per correct answer, and the rule lines that moved each answer." src="docs/assets/pr-summary.png" width="100%">
@@ -87,7 +87,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: moutasemalakkad/context-lift@v0.4.0   # lints, comments on the PR, fails on a refusal
+      - uses: moutasemalakkad/context-lift@v0.4.1   # lints, comments on the PR, fails on a refusal
         with: { spec-dir: spec/, dbt-dir: . }
 ```
 
