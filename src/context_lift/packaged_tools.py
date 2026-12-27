@@ -40,9 +40,24 @@ from .power import (
 # 1. estate_shape
 # ---------------------------------------------------------------------------
 
+_CTE_NAME_RE = re.compile(
+    r"(?:\bWITH\b|,)\s*(?:RECURSIVE\s+)?([`\"'\[]?[A-Za-z_]\w*[`\"'\]]?)\s*(?:\([^)]*\))?\s+AS\s*\(",
+    re.I,
+)
+
+
 def estate_shape_tables_of(sql: str) -> set[str]:
-    """Qualified table names only. A one-part name is a CTE alias."""
-    return {n.lower() for n in tables_named(sql) if "." in n}
+    """Table names referenced in `sql`, excluding CTE aliases.
+
+    Preserves qualified `schema.table` names as well as unqualified single-part
+    table names (common in SQLite and DuckDB) while filtering out CTE names.
+    """
+    cte_names = {m.group(1).strip("`\"'[]").lower() for m in _CTE_NAME_RE.finditer(sql or "")}
+    return {
+        n.lower()
+        for n in tables_named(sql)
+        if n and n.lower() not in cte_names
+    }
 
 
 def estate_shape_report(path: str | pathlib.Path, out: Callable[[str], None] = print) -> None:

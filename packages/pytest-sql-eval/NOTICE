@@ -1,0 +1,10 @@
+pytest-sql-eval (part of contextlift)
+Copyright 2026 Moutasem Akkad <moutasemalakkad@gmail.com>
+Homepage: https://github.com/moutasemalakkad/context-lift/tree/main/packages/pytest-sql-eval
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Execution-accurate SQL comparison and statistical gating are provided by
+contextlift (Apache-2.0), which adapts portions of its result-set comparison
+algorithm from taoyds/test-suite-sql-eval (Zhong, Yu, Klein, EMNLP 2020,
+Apache-2.0).

@@ -170,7 +170,7 @@ def write_junit_xml(path: str | pathlib.Path, xml_text: str) -> pathlib.Path:
 
 def _sarif_level(severity: str) -> str:
     low = str(severity or "").strip().lower()
-    if low in ("refusal", "error", "high", "critical"):
+    if low in ("refuse", "refusal", "error", "high", "critical"):
         return "error"
     if low in ("warning", "warn", "medium"):
         return "warning"
@@ -180,10 +180,14 @@ def _sarif_level(severity: str) -> str:
 def _parse_location(where: str) -> tuple[str, int | None]:
     """Split a `path:line` or `path` descriptor into `(uri, line_number)`."""
     text = redact_uri_secrets(str(where or "").strip())
-    m = re.match(r"^([^:\n]+):(\d+)(?::.*)?$", text)
+    m = re.match(r"^([^:\n]+):(\d+)(?:\s+vs\s+.*|:.*)?$", text)
     if m:
         line_no = int(m.group(2))
-        return m.group(1), line_no if line_no >= 1 else None
+        return m.group(1).strip(), line_no if line_no >= 1 else None
+    if " (" in text and ")" in text:
+        head = text.split(" (", 1)[0].strip()
+        if head:
+            return head, None
     return text or "spec", None
 
 
@@ -234,7 +238,7 @@ def lint_to_sarif(report: Any, *, domain: str | None = None) -> dict[str, Any]:
                     "driver": {
                         "name": "contextlift",
                         "version": __version__,
-                        "informationUri": "https://github.com/contextlift/contextlift",
+                        "informationUri": "https://github.com/moutasemalakkad/context-lift",
                         "rules": list(rules_seen.values()),
                     }
                 },
@@ -288,7 +292,7 @@ def scan_hits_to_sarif(
                     "driver": {
                         "name": "contextlift",
                         "version": __version__,
-                        "informationUri": "https://github.com/contextlift/contextlift",
+                        "informationUri": "https://github.com/moutasemalakkad/context-lift",
                         "rules": list(rules_seen.values()),
                     }
                 },

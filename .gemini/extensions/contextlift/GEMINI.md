@@ -31,7 +31,7 @@ Every command accepts `--json` (read fields, never parse prose; `doctor --json` 
 3. **Seal the split**: `split --golds golds_clean.csv` creates disjoint working (`curate.csv`) and reserved (`holdout.csv`) halves.
 4. **Measure and attest**: `round --db warehouse.duckdb --spec spec/ --golds golds_clean.csv --runner ... --budget USD --out round.json --attestation-out .contextlift/attestation.json` (or replay CSVs at `$0`).
 5. **Diagnose on working set only**: **A count is not a cause.** Read three failing pairs side by side before writing anything and ask: is there one cause behind many of these? Check whether the gold itself was under-specified (`MISSING_PROJECTION`: Fix the gold instead) or already defined in dbt, LookML, Snowflake, or Ossie (a declared metric beats a rule somebody has to maintain). Use `triage`, `attribute`, `bisect`, and curate-only `suggest`.
-6. **Publish or serve**: `bundle` (`verdict.html`), `pr-summary`, `compile`, or `serve-mcp --spec spec/ --attestation .contextlift/attestation.json --require-signature` (supports `CONTEXTLIFT_VERIFY_KEYS` keyring rotation and `--max-age-seconds`).
+6. **Publish or serve**: `bundle` (`verdict.html`), `pr-summary`, `compile`, or `serve-mcp --spec spec/ --attestation .contextlift/attestation.json --require-signature --require-certified` (supports `CONTEXTLIFT_VERIFY_KEYS` keyring rotation and `--max-age-seconds`).
 
 ## Reading verdicts
 

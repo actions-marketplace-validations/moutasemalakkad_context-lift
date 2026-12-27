@@ -462,7 +462,7 @@ def prepare_diff(
     writer = csv.DictWriter(buf, fieldnames=list(COLUMN_ORDER))
     writer.writeheader()
     for row in diff_sheet_rows:
-        writer.writerow(csv_safe_row(row, skip_columns=("gold_sql",)))
+        writer.writerow(csv_safe_row(row))
     atomic_write_text(diff_csv_path, buf.getvalue(), encoding="utf-8")
 
     key_payload = {
@@ -669,7 +669,7 @@ def compute_diff_verdict(
     )
     writer.writeheader()
     for row in exhaust_rows:
-        writer.writerow(csv_safe_row(row, skip_columns=("gold_sql",)))
+        writer.writerow(csv_safe_row(row))
     atomic_write_text(golds_exhaust_path, ex_buf.getvalue(), encoding="utf-8")
 
     needs_gold_path = sheet.with_name("needs_gold.csv")
@@ -680,9 +680,7 @@ def compute_diff_verdict(
     )
     writer.writeheader()
     for row in needs_gold_rows:
-        writer.writerow(
-            csv_safe_row(row, skip_columns=("option_a_sql", "option_b_sql"))
-        )
+        writer.writerow(csv_safe_row(row))
     atomic_write_text(needs_gold_path, ng_buf.getvalue(), encoding="utf-8")
 
     all_ids: list[str] = list(key_data.get("all_ids") or [])

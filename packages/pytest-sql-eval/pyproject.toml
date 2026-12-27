@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pytest-sql-eval"
-version = "0.1.0"
+version = "0.1.1"
 description = "Execution-accurate pytest plugin for SQL agents: result-set comparison, read-only SQL guard, 17-class gold auditing, and paired McNemar regression gating."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -34,18 +34,26 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Database",
     "Topic :: Software Development :: Testing",
 ]
 dependencies = [
     "pytest>=7.4",
-    "contextlift>=0.4.0",
+    "contextlift>=0.4.1",
 ]
+
+[project.optional-dependencies]
+duckdb = ["contextlift[duckdb]>=0.4.1"]
+postgres = ["contextlift[postgres]>=0.4.1"]
+snowflake = ["contextlift[snowflake]>=0.4.1"]
+bigquery = ["contextlift[bigquery]>=0.4.1"]
 
 [project.urls]
 Homepage = "https://github.com/moutasemalakkad/context-lift/tree/main/packages/pytest-sql-eval"
 Documentation = "https://moutasemalakkad.github.io/context-lift/"
 Repository = "https://github.com/moutasemalakkad/context-lift"
+Changelog = "https://github.com/moutasemalakkad/context-lift/blob/main/CHANGELOG.md"
 Issues = "https://github.com/moutasemalakkad/context-lift/issues"
 
 [project.entry-points.pytest11]
@@ -59,6 +67,7 @@ include = [
     "/pyproject.toml",
     "/README.md",
     "/LICENSE",
+    "/NOTICE",
 ]
 
 [tool.hatch.build.targets.wheel]

@@ -262,6 +262,12 @@ def references_in(text: str) -> tuple[list[tuple[str, str]], set[str]]:
             unqualified.add(raw.lower())
             _mask(match.start(), match.end())
 
+    # Mask single-quoted SQL string literals (e.g. `status = 'past_due'`) so
+    # snake_case enum values are never misclassified as bare column names.
+    remainder = "".join(chars)
+    for match in re.finditer(r"'(?:''|[^'])*'", remainder):
+        _mask(match.start(), match.end())
+
     remainder = "".join(chars)
     for match in _DOTTED_BARE.finditer(remainder):
         raw = match.group(1)

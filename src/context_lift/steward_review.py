@@ -29,6 +29,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from functools import lru_cache
+import base64
 import csv
 import difflib
 import hashlib
@@ -57,13 +59,6 @@ from .review import (
 SCHEMA_VERSION = "1"
 HUMAN_VERIFIED_COLUMN = "human_verified_by"
 VALID_STEWARD_DECISIONS = frozenset({"approve", "wrong_definition", "not_a_question", "neither"})
-
-# Exact CSP allowing self-contained offline styling and decision export while
-# blocking all network, external script, image, font, base, form, and plugin egress.
-STEWARD_HTML_CSP = (
-    "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "
-    "base-uri 'none'; form-action 'none'; object-src 'none';"
-)
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +133,7 @@ def _sql_hash_matches(stored_hash: str, raw_sql: str) -> bool:
     """Return True if stored_hash (64-char SHA-256 or legacy 12-char stamp) matches raw_sql."""
     stored = (stored_hash or "").strip().lower()
     if not stored:
-        return True
+        return not (raw_sql or "").strip()
     current = compute_sql_sha256(raw_sql)
     return stored == current or (len(stored) == 12 and current.startswith(stored))
 
@@ -3739,6 +3734,29 @@ _STEWARD_CSS = """
   --error-ink: #b91c1c;
   --error-bg: #fef2f2;
 }
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #111317;
+    --surface: #181c24;
+    --ink: #e6e8ec;
+    --muted: #9ba3b0;
+    --border: #2c3340;
+    --accent: #60a5fa;
+    --ai-bg: #1e2544;
+    --ai-ink: #c7d2fe;
+    --pending-bg: #3b2e13;
+    --pending-ink: #fde68a;
+    --approved-bg: #143022;
+    --approved-ink: #6ee7b7;
+    --rejected-bg: #3a1b1c;
+    --rejected-ink: #fca5a5;
+    --notq-bg: #262e3d;
+    --notq-ink: #cbd5e1;
+    --error-ink: #fca5a5;
+    --error-bg: #3a1b1c;
+  }
+}
 * { box-sizing: border-box; }
 body {
   margin: 0;
@@ -4399,6 +4417,16 @@ _STEWARD_JS = """
 })();
 """
 
+_STEWARD_JS_SHA256 = base64.b64encode(
+    hashlib.sha256(_STEWARD_JS.encode("utf-8")).digest()
+).decode("ascii")
+
+# Hardened hash-pinned CSP: only the exact built-in `_STEWARD_JS` block can run.
+STEWARD_HTML_CSP = (
+    f"default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-{_STEWARD_JS_SHA256}'; "
+    "base-uri 'none'; form-action 'none'; object-src 'none';"
+)
+
 
 def render_steward_review_html(
     candidates: Sequence[dict[str, Any]] | str | pathlib.Path,
@@ -4457,7 +4485,7 @@ def render_steward_review_html(
                     warning_text = (
                         f"Domain filter '{active_domain}' matched 0 of {total_before} candidate(s): "
                         f"the sheet has no domain/tags column and no table matched '{active_domain}'"
-                        f"{schema_note}. Pass --spec SPEC_DIR or add a 'domain' column to review.csv."
+                        f"{schema_note}. Add a 'domain' column to review.csv or ensure table names match the domain."
                     )
 
     previews = previews or {}
@@ -4780,10 +4808,144 @@ def _norm_yes_no(value: Any) -> str:
     return ""
 
 
+def _profile_loglik_2x2_agreement(
+    n11: int,
+    n10: int,
+    n01: int,
+    n00: int,
+    target: float,
+    mode: str,
+) -> float:
+    """Maximize 2x2 multinomial log-likelihood subject to kappa(p)=target or AC1(p)=target."""
+    n = n11 + n10 + n01 + n00
+
+    def eval_rc(r1: float, c1: float) -> float:
+        if r1 <= 0.0 or r1 >= 1.0 or c1 <= 0.0 or c1 >= 1.0:
+            return -1e300
+        if mode == "ac1":
+            pi = 0.5 * (r1 + c1)
+            pe = 2.0 * pi * (1.0 - pi)
+        else:
+            pe = r1 * c1 + (1.0 - r1) * (1.0 - c1)
+        po = pe + target * (1.0 - pe)
+        p11 = 0.5 * (po + r1 + c1 - 1.0)
+        p10 = r1 - p11
+        p01 = c1 - p11
+        p00 = 1.0 - r1 - c1 + p11
+        if p11 < -1e-12 or p10 < -1e-12 or p01 < -1e-12 or p00 < -1e-12:
+            return -1e300
+        ll = 0.0
+        for cnt, pr in ((n11, p11), (n10, p10), (n01, p01), (n00, p00)):
+            if cnt > 0:
+                if pr <= 0.0:
+                    return -1e300
+                ll += cnt * math.log(pr)
+        return ll
+
+    r_hat = max(0.01, min(0.99, (n11 + n10) / n))
+    c_hat = max(0.01, min(0.99, (n11 + n01) / n))
+    m_hat = 0.5 * (r_hat + c_hat)
+    best_r, best_c = r_hat, c_hat
+    best_ll = eval_rc(best_r, best_c)
+
+    seeds = (r_hat, m_hat, 0.5, 0.1, 0.9, 0.02, 0.98)
+    for r in seeds:
+        for c in (c_hat, r, m_hat, 0.5, 0.1, 0.9):
+            v = eval_rc(r, c)
+            if v > best_ll:
+                best_ll = v
+                best_r, best_c = r, c
+    if best_ll <= -1e200:
+        return best_ll
+
+    step = 0.15
+    for _ in range(22):
+        improved = False
+        for dr, dc in (
+            (step, 0.0), (-step, 0.0), (0.0, step), (0.0, -step),
+            (step, step), (-step, -step), (step, -step), (-step, step),
+        ):
+            nr, nc = best_r + dr, best_c + dc
+            v = eval_rc(nr, nc)
+            if v > best_ll:
+                best_ll = v
+                best_r, best_c = nr, nc
+                improved = True
+        if not improved:
+            step *= 0.5
+            if step < 1e-5:
+                break
+    return best_ll
+
+
+@lru_cache(maxsize=4096)
+def _profile_agreement_ci(
+    n11: int,
+    n10: int,
+    n01: int,
+    n00: int,
+    mode: str = "kappa",
+    confidence: float = 0.95,
+) -> tuple[float | None, float | None]:
+    """Finite-sample multinomial profile-likelihood CI for 2x2 kappa or Gwet's AC1.
+
+    Avoids zero-width Wald collapse at boundary tables (e.g. perfect agreement
+    or constant rater) and maintains calibrated coverage at small n and skewed
+    prevalence.
+    """
+    n = n11 + n10 + n01 + n00
+    if n <= 0:
+        return (None, None)
+    p11, p10, p01, p00 = n11 / n, n10 / n, n01 / n, n00 / n
+    po = p11 + p00
+    r1 = p11 + p10
+    c1 = p11 + p01
+    if mode == "ac1":
+        pi = 0.5 * (r1 + c1)
+        pe = 2.0 * pi * (1.0 - pi)
+    else:
+        pe = r1 * c1 + (1.0 - r1) * (1.0 - c1)
+    if pe >= 1.0 - 1e-12:
+        return (None, None)
+    est = (po - pe) / (1.0 - pe)
+    ll_max = 0.0
+    for cnt, pr in ((n11, p11), (n10, p10), (n01, p01), (n00, p00)):
+        if cnt > 0:
+            ll_max += cnt * math.log(pr)
+    z = z_for_confidence(confidence)
+    cutoff = ll_max - 0.5 * (z * z)
+
+    if est <= -1.0 + 1e-7 or _profile_loglik_2x2_agreement(n11, n10, n01, n00, -1.0 + 1e-7, mode) >= cutoff:
+        lo = -1.0
+    else:
+        a, b = -1.0 + 1e-7, est
+        for _ in range(20):
+            mid = 0.5 * (a + b)
+            if _profile_loglik_2x2_agreement(n11, n10, n01, n00, mid, mode) >= cutoff:
+                b = mid
+            else:
+                a = mid
+        lo = a
+
+    if est >= 1.0 - 1e-7 or _profile_loglik_2x2_agreement(n11, n10, n01, n00, 1.0 - 1e-7, mode) >= cutoff:
+        hi = 1.0
+    else:
+        a, b = est, 1.0 - 1e-7
+        for _ in range(20):
+            mid = 0.5 * (a + b)
+            if _profile_loglik_2x2_agreement(n11, n10, n01, n00, mid, mode) >= cutoff:
+                a = mid
+            else:
+                b = mid
+        hi = b
+    return (max(-1.0, lo), min(1.0, hi))
+
+
 def compute_human_model_agreement(rows: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Compute human-vs-model agreement STRICTLY on rows reviewed by a human
     (`source == "reviewed"`), including 2x2 confusion counts, chance-corrected
-    Cohen's kappa (with asymptotic SE and 95% CI), and Gwet's AC1.
+    Cohen's kappa (with Fleiss-Cohen-Everitt SE and multinomial profile-likelihood
+    95% CI), and Gwet's AC1 (with delta-method SE and profile-likelihood 95% CI).
 
     Untouched AI drafts (where `review --draft` copied `model_keep` into
     `keep` and set `source = "model-reviewed:<model>"`) are NEVER counted as
@@ -4824,19 +4986,22 @@ def compute_human_model_agreement(rows: Sequence[dict[str, Any]]) -> dict[str, A
     kappa_ci_low: float | None = None
     kappa_ci_high: float | None = None
     ac1: float | None = None
+    ac1_se: float | None = None
+    ac1_ci_low: float | None = None
+    ac1_ci_high: float | None = None
 
     if n_comp > 0 and rate is not None:
         p_o = rate
         p_h_yes = person_kept / n_comp
         p_m_yes = model_kept / n_comp
+        p11 = both_kept / n_comp
+        p00 = both_rejected / n_comp
+        p10 = person_only_kept / n_comp
+        p01 = model_only_kept / n_comp
         p_e = p_h_yes * p_m_yes + (1.0 - p_h_yes) * (1.0 - p_m_yes)
         if p_e < 1.0 - 1e-12:
             kappa = (p_o - p_e) / (1.0 - p_e)
             # Asymptotic standard error for Cohen's kappa (Fleiss, Cohen & Everitt 1969)
-            p11 = both_kept / n_comp
-            p00 = both_rejected / n_comp
-            p10 = person_only_kept / n_comp
-            p01 = model_only_kept / n_comp
             r1 = p_h_yes
             r0 = 1.0 - r1
             c1 = p_m_yes
@@ -4852,14 +5017,29 @@ def compute_human_model_agreement(rows: Sequence[dict[str, Any]]) -> dict[str, A
             term_sub = (p_o * p_e - 2.0 * p_e + p_o) ** 2
             var_k = max(0.0, term_diag + term_off - term_sub) / (n_comp * (one_minus_pe ** 4))
             kappa_se = math.sqrt(var_k)
-            z = z_for_confidence(0.95)
-            kappa_ci_low = max(-1.0, kappa - z * kappa_se)
-            kappa_ci_high = min(1.0, kappa + z * kappa_se)
+            kappa_ci_low, kappa_ci_high = _profile_agreement_ci(
+                both_kept, person_only_kept, model_only_kept, both_rejected,
+                mode="kappa", confidence=0.95,
+            )
         # Gwet's AC1 (resistant to the prevalence paradox when marginals are skewed)
         pi_yes = 0.5 * (p_h_yes + p_m_yes)
         pe_ac1 = 2.0 * pi_yes * (1.0 - pi_yes)
         if pe_ac1 < 1.0 - 1e-12:
             ac1 = (p_o - pe_ac1) / (1.0 - pe_ac1)
+            one_minus_pe_ac1 = 1.0 - pe_ac1
+            dpe_dpi = 2.0 * (1.0 - 2.0 * pi_yes)
+            # Exact multinomial delta-method gradient d(AC1)/dp_k
+            g11 = (1.0 - (1.0 - ac1) * dpe_dpi * 1.0) / one_minus_pe_ac1
+            g10 = (0.0 - (1.0 - ac1) * dpe_dpi * 0.5) / one_minus_pe_ac1
+            g01 = g10
+            g00 = (1.0 - (1.0 - ac1) * dpe_dpi * 0.0) / one_minus_pe_ac1
+            eg = p11 * g11 + p10 * g10 + p01 * g01 + p00 * g00
+            eg2 = p11 * g11 * g11 + p10 * g10 * g10 + p01 * g01 * g01 + p00 * g00 * g00
+            ac1_se = math.sqrt(max(0.0, eg2 - eg * eg) / n_comp)
+            ac1_ci_low, ac1_ci_high = _profile_agreement_ci(
+                both_kept, person_only_kept, model_only_kept, both_rejected,
+                mode="ac1", confidence=0.95,
+            )
 
     return {
         "human_reviewed": len(human_rows),
@@ -4882,6 +5062,12 @@ def compute_human_model_agreement(rows: Sequence[dict[str, Any]]) -> dict[str, A
             else None
         ),
         "gwet_ac1": round(ac1, 4) if ac1 is not None else None,
+        "gwet_ac1_se": round(ac1_se, 4) if ac1_se is not None else None,
+        "gwet_ac1_ci": (
+            [round(ac1_ci_low, 4), round(ac1_ci_high, 4)]
+            if ac1_ci_low is not None and ac1_ci_high is not None
+            else None
+        ),
     }
 
 

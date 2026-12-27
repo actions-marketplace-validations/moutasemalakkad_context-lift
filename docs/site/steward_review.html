@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'sha256-nDS9ADGDTiphEFxMiXAkPk2MYZkaAi73TuNaRcaEy2I='; base-uri 'none'; form-action 'none'; object-src 'none';">
 <title>Finance Business Steward Review Pack</title>
 <style>
 :root {
@@ -26,6 +26,29 @@
   --notq-ink: #334155;
   --error-ink: #b91c1c;
   --error-bg: #fef2f2;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #111317;
+    --surface: #181c24;
+    --ink: #e6e8ec;
+    --muted: #9ba3b0;
+    --border: #2c3340;
+    --accent: #60a5fa;
+    --ai-bg: #1e2544;
+    --ai-ink: #c7d2fe;
+    --pending-bg: #3b2e13;
+    --pending-ink: #fde68a;
+    --approved-bg: #143022;
+    --approved-ink: #6ee7b7;
+    --rejected-bg: #3a1b1c;
+    --rejected-ink: #fca5a5;
+    --notq-bg: #262e3d;
+    --notq-ink: #cbd5e1;
+    --error-ink: #fca5a5;
+    --error-bg: #3a1b1c;
+  }
 }
 * { box-sizing: border-box; }
 body {
@@ -182,7 +205,8 @@ button.warn-confirm-btn:hover { opacity: 0.92; }
 .human-approved { background: var(--approved-bg); color: var(--approved-ink); border: 1px solid #86efac; }
 .human-wrong-definition,
 .human-rejected { background: var(--rejected-bg); color: var(--rejected-ink); border: 1px solid #fca5a5; }
-.human-not-a-question { background: var(--notq-bg); color: var(--notq-ink); border: 1px solid #cbd5e1; }
+.human-not-a-question,
+.human-neither { background: var(--notq-bg); color: var(--notq-ink); border: 1px solid #cbd5e1; }
 h2.question { margin: 4px 0 14px; font-size: 1.15rem; }
 .section-label {
   font-size: 0.76rem;
@@ -348,6 +372,7 @@ textarea.business-note {
       <label class="choice"><input type="radio" name="decision-0" value="approve" checked><span>Approve: matches business definition</span></label>
       <label class="choice"><input type="radio" name="decision-0" value="wrong_definition"><span>Wrong definition: explain business rule below</span></label>
       <label class="choice"><input type="radio" name="decision-0" value="not_a_question"><span>Not a business question</span></label>
+      <label class="choice"><input type="radio" name="decision-0" value="neither"><span>Neither answer is right</span></label>
     </div>
     <label class="note-label">
       <span>Business note <span class="note-hint">(required when Wrong definition is selected)</span></span>
@@ -393,6 +418,7 @@ textarea.business-note {
       <label class="choice"><input type="radio" name="decision-1" value="approve"><span>Approve: matches business definition</span></label>
       <label class="choice"><input type="radio" name="decision-1" value="wrong_definition"><span>Wrong definition: explain business rule below</span></label>
       <label class="choice"><input type="radio" name="decision-1" value="not_a_question"><span>Not a business question</span></label>
+      <label class="choice"><input type="radio" name="decision-1" value="neither"><span>Neither answer is right</span></label>
     </div>
     <label class="note-label">
       <span>Business note <span class="note-hint">(required when Wrong definition is selected)</span></span>
@@ -466,7 +492,7 @@ textarea.business-note {
     var whoSuffix = whoName ? ' (by ' + whoName + ')' : '';
     badge.classList.remove(
       'human-pending', 'human-approved', 'human-wrong-definition',
-      'human-not-a-question', 'human-rejected'
+      'human-not-a-question', 'human-neither', 'human-rejected'
     );
     if (dec === 'approve') {
       badge.classList.add('human-approved');
@@ -477,6 +503,9 @@ textarea.business-note {
     } else if (dec === 'not_a_question') {
       badge.classList.add('human-not-a-question');
       badge.textContent = 'Human decision: Not a business question' + whoSuffix;
+    } else if (dec === 'neither') {
+      badge.classList.add('human-neither');
+      badge.textContent = 'Human decision: Neither' + whoSuffix;
     } else {
       badge.classList.add('human-pending');
       badge.textContent = 'Human sign-off: pending';

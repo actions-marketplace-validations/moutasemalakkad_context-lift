@@ -37,19 +37,29 @@ EXAMPLE = """# One regex per line, case-insensitive. Lines starting with # are i
 
 BUILTIN_SECRET_PATTERNS: tuple[re.Pattern, ...] = (
     re.compile(r"sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}"),
-    re.compile(r"sk_(?:live|test)_[0-9A-Za-z]{20,}"),
+    re.compile(r"\b(?:sk|rk)_(?:live|test)_[0-9A-Za-z]{20,}\b"),
+    re.compile(r"\bwhsec_[0-9A-Za-z]{24,}\b"),
     re.compile(r"AIza[0-9A-Za-z_-]{35}"),
+    re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{20,}\b"),
     re.compile(r"ya29\.[0-9A-Za-z_-]{20,}"),
     re.compile(r"gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{36,}"),
-    re.compile(r"(?:AKIA|ASIA)[0-9A-Z]{16}"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}\b"),
+    re.compile(r"(?:AKIA|ASIA|ABIA)[0-9A-Z]{16}"),
     re.compile(r"xox[baprs]-[0-9A-Za-z-]{10,}"),
+    re.compile(r"\bxapp-[0-9]-[A-Z0-9]+-[0-9]+-[a-z0-9]{20,}\b"),
     re.compile(r"https://hooks\.slack\.com/services/T[A-Z0-9]+/B[A-Z0-9]+/[A-Za-z0-9]+"),
     re.compile(r"\bhf_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\bnpm_[A-Za-z0-9]{36}\b"),
     re.compile(r"\bpypi-[A-Za-z0-9_-]{32,}\b"),
-    re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----"),
-    re.compile(r"\bdapi[a-f0-9]{32}\b"),
+    re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b"),
+    re.compile(r"\bhvs\.[A-Za-z0-9_-]{24,}\b"),
+    re.compile(r"\bgsk_[A-Za-z0-9]{40,}\b"),
+    re.compile(r"\bAGE-SECRET-KEY-1[QPZRY9X8GF2TVDW0S3JN54KHCE6MUA7L]{58}\b"),
+    re.compile(r"-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP |ENCRYPTED )?PRIVATE KEY-----"),
+    re.compile(r"\b(?:dapi|DAPI)[A-Fa-f0-9]{32}\b"),
     re.compile(r"Bearer\s+eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{16,}\.eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{24,}\b"),
+    re.compile(r"(?:postgres(?:ql)?|mysql|snowflake|mongodb(?:\+srv)?)://[^:\s/@\"']{1,64}:[^@\s/\"']{12,}@[A-Za-z0-9.-]+"),
 )
 
 

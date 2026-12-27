@@ -197,10 +197,84 @@ def _compile_rule_expression(rhs: str) -> str:
         return primary
     joined_filter = " AND ".join(filters)
     if re.search(r"\b(?:SUM|COUNT|AVG|MIN|MAX)\s*\(", primary, re.I) and "FILTER" not in primary.upper():
-        return f"{primary} FILTER (WHERE {joined_filter})"
+        # Bare aggregate call `AGG(...)`: valid ANSI `AGG(...) FILTER (WHERE ...)`
+        stripped = primary.strip()
+        bare_m = re.match(r"^(SUM|COUNT|AVG|MIN|MAX)\s*\(", stripped, re.I)
+        if bare_m is not None:
+            depth = 0
+            close_idx = -1
+            for ci in range(bare_m.end() - 1, len(stripped)):
+                ch = stripped[ci]
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                    if depth == 0:
+                        close_idx = ci
+                        break
+            if close_idx == len(stripped) - 1:
+                return f"{stripped} FILTER (WHERE {joined_filter})"
+        # Compound expression (e.g. `SUM(mrr_usd) * 12` or `ROUND(SUM(sale_price), 2)`):
+        # rewrite inner aggregate call(s) to ANSI-portable `AGG(CASE WHEN ... THEN ... END)`.
+        def _inject_case_filter(expr_text: str, cond: str) -> str:
+            agg_re = re.compile(r"\b(SUM|COUNT|AVG|MIN|MAX)\s*\(", re.I)
+            out: list[str] = []
+            pos = 0
+            n_len = len(expr_text)
+            while pos < n_len:
+                am = agg_re.search(expr_text, pos)
+                if am is None:
+                    out.append(expr_text[pos:])
+                    break
+                out.append(expr_text[pos : am.end()])
+                depth = 1
+                scan = am.end()
+                in_sq = False
+                while scan < n_len and depth > 0:
+                    ch = expr_text[scan]
+                    if in_sq:
+                        if ch == "'":
+                            if scan + 1 < n_len and expr_text[scan + 1] == "'":
+                                scan += 2
+                                continue
+                            in_sq = False
+                    else:
+                        if ch == "'":
+                            in_sq = True
+                        elif ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                            if depth == 0:
+                                break
+                    scan += 1
+                inner = expr_text[am.end() : scan].strip()
+                fn_up = am.group(1).upper()
+                if "CASE" in inner.upper() and "WHEN" in inner.upper():
+                    out.append(inner)
+                elif fn_up == "COUNT" and inner in ("*", "1"):
+                    out.append(f"CASE WHEN {cond} THEN 1 END")
+                elif re.match(r"^DISTINCT\s+", inner, re.I):
+                    rest = re.sub(r"^DISTINCT\s+", "", inner, flags=re.I).strip()
+                    out.append(f"DISTINCT CASE WHEN {cond} THEN {rest} END")
+                else:
+                    out.append(f"CASE WHEN {cond} THEN {inner} END")
+                if scan < n_len:
+                    out.append(")")
+                    pos = scan + 1
+                else:
+                    pos = scan
+            return "".join(out)
+
+        return _inject_case_filter(stripped, joined_filter)
     if "WHERE" not in primary.upper():
         return f"{primary} WHERE {joined_filter}"
     return f"{primary} AND {joined_filter}"
+
+
+def _metric_slug(raw_name: str) -> str:
+    """Normalize a metric name into a Unicode-safe identifier without dropping non-ASCII names."""
+    return re.sub(r"[^\w]+", "_", (raw_name or "").lower(), flags=re.UNICODE).strip("_")
 
 
 def _extract_rule_metrics(spec: Spec) -> list[dict[str, str]]:
@@ -226,7 +300,7 @@ def _extract_rule_metrics(spec: Spec) -> list[dict[str, str]]:
             # backticked formula stay in custom_instructions rather than invalid `expr:`.
             if not _has_sql_metric_content(rhs):
                 continue
-            key = re.sub(r"[^a-z0-9]+", "_", raw_name.lower()).strip("_")
+            key = _metric_slug(raw_name)
             if not key or key in seen:
                 continue
             seen.add(key)
@@ -244,7 +318,7 @@ def _extract_rule_metrics(spec: Spec) -> list[dict[str, str]]:
             continue
         if not _has_sql_metric_content(term.definition):
             continue
-        key = re.sub(r"[^a-z0-9]+", "_", term.name.lower()).strip("_")
+        key = _metric_slug(term.name)
         if key and key not in seen:
             seen.add(key)
             metrics.append({
@@ -447,6 +521,23 @@ def compile_spec(
     sorted_tables = sorted(spec.schemas)
     logical_of = _logical_table_names(sorted_tables)
 
+    def _ossie_datatype(meta: Any) -> str:
+        raw = ""
+        if isinstance(meta, dict):
+            raw = str(meta.get("data_type") or meta.get("type") or "").strip().upper()
+        base = raw.split("(", 1)[0].strip()
+        if base in ("INT", "INT2", "INT4", "INT8", "INT64", "INTEGER", "BIGINT", "SMALLINT", "TINYINT", "MEDIUMINT"):
+            return "INTEGER"
+        if base in ("FLOAT", "FLOAT4", "FLOAT8", "FLOAT64", "DOUBLE", "DOUBLE PRECISION", "REAL", "DECIMAL", "NUMERIC", "BIGNUMERIC", "NUMBER"):
+            return "NUMBER"
+        if base in ("BOOL", "BOOLEAN"):
+            return "BOOLEAN"
+        if base == "DATE":
+            return "DATE"
+        if base.startswith(("TIMESTAMP", "DATETIME")):
+            return "TIMESTAMP"
+        return "STRING"
+
     if target == "ossie":
         datasets = []
         for tbl in sorted_tables:
@@ -455,7 +546,7 @@ def compile_spec(
             for cname, meta in sorted(ts.columns.items()):
                 fields.append({
                     "name": cname,
-                    "datatype": "STRING",
+                    "datatype": _ossie_datatype(meta),
                     "description": str(meta.get("description") or ""),
                     "expression": {"dialects": [{"dialect": "ANSI_SQL", "expression": cname}]},
                 })
@@ -563,7 +654,7 @@ def compile_spec(
         for tbl in sorted_tables:
             ts = spec.schemas[tbl]
             model_entry: dict[str, Any] = {
-                "name": tbl.rsplit(".", 1)[-1],
+                "name": logical_of[tbl],
                 "description": ts.description or "",
                 "columns": [
                     {"name": cname, "description": str(meta.get("description") or "")}

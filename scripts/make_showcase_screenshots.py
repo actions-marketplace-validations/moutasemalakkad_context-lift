@@ -339,9 +339,14 @@ def _screenshot(chrome: pathlib.Path, html_path: pathlib.Path, png_path: pathlib
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--chrome", default=DEFAULT_CHROME)
+    parser.add_argument(
+        "--html-only",
+        action="store_true",
+        help="Regenerate docs/site/{verdict,steward_review}.html without invoking Chrome for PNGs.",
+    )
     args = parser.parse_args(argv)
     chrome = pathlib.Path(args.chrome)
-    if not chrome.exists():
+    if not args.html_only and not chrome.exists():
         print(f"Chrome not found at {chrome}", file=sys.stderr)
         return 1
 
@@ -658,7 +663,8 @@ def main(argv: list[str] | None = None) -> int:
             ),
             encoding="utf-8",
         )
-        _screenshot(chrome, pr_frame, ASSETS / "pr-summary.png")
+        if not args.html_only:
+            _screenshot(chrome, pr_frame, ASSETS / "pr-summary.png")
 
         # --- Screenshot 2: verdict-bundle.png + live docs/site/verdict.html ---
         verdict_data = collect(ws, sign_key="showcase-ci-signing-key")
@@ -695,7 +701,8 @@ def main(argv: list[str] | None = None) -> int:
         )
         v_frame_path = root / "verdict_frame.html"
         v_frame_path.write_text(v_framed, encoding="utf-8")
-        _screenshot(chrome, v_frame_path, ASSETS / "verdict-bundle.png")
+        if not args.html_only:
+            _screenshot(chrome, v_frame_path, ASSETS / "verdict-bundle.png")
 
         # --- Screenshot 3: steward-review.png + live docs/site/steward_review.html ---
         steward_sql_1 = """
@@ -815,11 +822,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         st_frame_path = root / "steward_frame.html"
         st_frame_path.write_text(st_framed, encoding="utf-8")
-        _screenshot(chrome, st_frame_path, ASSETS / "steward-review.png")
+        if not args.html_only:
+            _screenshot(chrome, st_frame_path, ASSETS / "steward-review.png")
 
-    for name in ("pr-summary.png", "verdict-bundle.png", "steward-review.png"):
-        p = ASSETS / name
-        print(f"wrote docs/assets/{name} ({p.stat().st_size / 1024:.1f} KB)")
+    if not args.html_only:
+        for name in ("pr-summary.png", "verdict-bundle.png", "steward-review.png"):
+            p = ASSETS / name
+            print(f"wrote docs/assets/{name} ({p.stat().st_size / 1024:.1f} KB)")
     for name in ("verdict.html", "steward_review.html"):
         p = SITE / name
         print(f"wrote docs/site/{name} ({p.stat().st_size / 1024:.1f} KB)")

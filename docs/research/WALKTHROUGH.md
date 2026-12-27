@@ -21,7 +21,7 @@ flowchart TD
     G --> H["<b>round 2</b><br/>same questions, the 7 lines added"]:::step
     H --> I{verdict}
     I -->|REAL GAIN| J["+20.0 points held out<br/>6 fixed, 0 broke, p = 0.0312"]:::good
-    J --> K["round 2 minus round 1: +10.8 points,<br/>interval -8.3 to +29.8, which includes zero.<br/>The rules were not fitted to the questions<br/>they came from."]:::data
+    J --> K["working minus held out: +10.8 points,<br/>archived Wald -8.3 to +29.8, v0.4 MOVER -13.6 to +35.3,<br/>which includes zero. The rules were not fitted<br/>to the questions they came from."]:::data
     classDef data fill:#f6f8fa,stroke:#57606a,stroke-width:1px,color:#1f2328
     classDef step fill:#ddf4ff,stroke:#0969da,stroke-width:1px,color:#0a3069
     classDef human fill:#fff8c5,stroke:#9a6700,stroke-width:2px,color:#4d2d00
@@ -210,8 +210,11 @@ Seven written lines. Six held-out questions fixed, none broken.
 > Round 1 and Round 2 scored the same 30 held-out questions twice without a
 > persisted holdout ledger (so the CLI printed `"and they were read once"` on
 > Round 2). Re-scoring the same held-out split weakens the nominal
-> `p = 0.0312` reading; current `--workspace` runs persist
-> `.contextlift/holdout_ledger.json` automatically to detect and gate re-reads.
+> `p = 0.0312` reading (2-look Holm-adjusted `p = 0.0625`, not significant at
+> `0.05`); current `--workspace` runs persist `.contextlift/holdout_ledger.json`
+> automatically to detect and gate re-reads. Under v0.4 MOVER over Tango
+> intervals, the generalization gap interval is `[-13.6, +35.3]` (wider than
+> the archived v0.1 Wald `[-8.3, +29.8]`).
 
 ## Read the gap before you celebrate
 

@@ -428,12 +428,28 @@ def _evaluate_one(
             f"gold failed: {gold.error}",
         )
 
+    # Oracle defects (truncated or 0-row gold) MUST be excluded unconditionally
+    # before grading prediction refusals, errors, or row-cap hits so both arms
+    # always share identical denominators with zero outcome-dependent missingness.
+    if gold.truncated:
+        which = "the answer key"
+        if not is_refused:
+            pred_check = answers.pred(pred_sql)
+            if pred_check.ok and pred_check.truncated:
+                which = "the answer key and the prediction"
+        return QuestionResult(
+            id_, question, ROW_CAP_HIT, None, None, False, "",
+            f"the row cap cut {which}, so the two cannot be compared. "
+            "Raise --row-cap or narrow the question",
+        )
+
+    gold_is_empty = len(gold.rows) == 0
+
     if is_refused:
-        if gold.truncated:
+        if gold_is_empty:
             return QuestionResult(
-                id_, question, ROW_CAP_HIT, None, None, False, "",
-                "the row cap cut the answer key, so the two cannot be compared. "
-                "Raise --row-cap or narrow the question",
+                id_, question, GOLD_EMPTY, None, None, False, "",
+                "gold returned no rows: excluded (oracle defect)",
             )
         return QuestionResult(
             id_, question, REFUSED, False, False, False, "",
@@ -443,29 +459,26 @@ def _evaluate_one(
 
     pred = answers.pred(pred_sql)
     if not pred.ok:
+        if gold_is_empty:
+            return QuestionResult(
+                id_, question, GOLD_EMPTY, None, None, False, "",
+                "gold returned no rows: excluded (oracle defect)",
+            )
         # A prediction that won't run is a real wrong answer, not an exclusion.
         return QuestionResult(
             id_, question, PRED_ERROR, False, False, False, "",
             f"prediction failed: {pred.error}",
         )
 
-    # Only exclude ROW_CAP_HIT when the answer key (gold) itself hit the row
-    # cap: that is an oracle defect, so we do not know the complete ground truth.
-    if gold.truncated:
-        which = ("the answer key and the prediction" if pred.truncated
-                 else "the answer key")
-        return QuestionResult(
-            id_, question, ROW_CAP_HIT, None, None, False, "",
-            f"the row cap cut {which}, so the two cannot be compared. "
-            "Raise --row-cap or narrow the question",
-        )
-
-    # When the gold returned a complete result within the cap and only the
-    # prediction blew past the cap (e.g., an unguarded Cartesian join or
-    # missing GROUP BY / filter), the two result sets cannot match. Excluding
-    # it creates informative missingness that lets Cartesian-join regressions
-    # vanish from `broke` and clear `safety` as SAFE. Grade it WRONG.
+    # When the gold returned a complete non-empty result within the cap and
+    # only the prediction blew past the cap (e.g., an unguarded Cartesian join
+    # or missing GROUP BY / filter), the two result sets cannot match. Grade WRONG.
     if pred.truncated:
+        if gold_is_empty:
+            return QuestionResult(
+                id_, question, GOLD_EMPTY, None, None, False, "",
+                "gold returned no rows: excluded (oracle defect)",
+            )
         return QuestionResult(
             id_, question, PRED_ROW_CAP_EXCEEDED, False, False, False, "",
             f"different row count: gold {len(gold.rows)}, "

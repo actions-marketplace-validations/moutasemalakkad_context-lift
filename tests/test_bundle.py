@@ -295,7 +295,7 @@ def test_the_bundle_names_the_runner_version_for_an_arm_from_a_command_backend(t
     verdict = json.loads((workspace / "verdict.json").read_text())
     page = (workspace / "verdict.html").read_text()
     assert (verdict["candidate"]["backend"], verdict["candidate"]["runner_version"]) == ("command", "agent 1.2")
-    assert page.count("agent: agent 1.2 (your own runner, via --backend command)") == 2   # header and footer
+    assert page.count("agent: agent 1.2 (your own runner, via --runner command)") == 2   # header and footer
     assert "the agent&#x27;s cost is its own" in page or "the agent's cost is its own" in page
     assert "gemini" not in page
     assert "same agent, same database" in verdict["identity"]

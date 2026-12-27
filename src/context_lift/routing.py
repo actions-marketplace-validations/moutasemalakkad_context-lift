@@ -137,7 +137,7 @@ def _score_one(
 
     gold_table = normalize_table_name(raw_gold)
     if not gold_table:
-        raise ValueError(f"row {id_!r}: empty gold_table — fix the answer key")
+        raise ValueError(f"row {id_!r}: empty gold_table (fix the answer key)")
 
     pred_table = normalize_table_name(raw_pred)
     snapped = False
@@ -322,7 +322,7 @@ def evaluate_routing_sets(
             for t in raw_gold.split(separator) if t.strip()
         }))
         if not gold:
-            raise ValueError(f"row {id_!r}: empty gold_tables — fix the answer key")
+            raise ValueError(f"row {id_!r}: empty gold_tables (fix the answer key)")
         predicted = []
         for t in raw_pred.split(separator):
             if not t.strip():

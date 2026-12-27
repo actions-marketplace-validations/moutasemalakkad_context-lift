@@ -46,7 +46,7 @@ _DETERMINISTIC_MEANINGS = {
     REFUSED: "the agent refused to answer rather than writing SQL",
     DID_NOT_RUN: "the query failed to execute",
     TIMEOUT: "the query did not finish inside --timeout; fix its cost or raise the bound",
-    WRONG_VALUES: "right shape, wrong numbers — usually a metric definition",
+    WRONG_VALUES: "right shape, wrong numbers: usually a metric definition",
 }
 
 # Ordered: first match wins, most specific first. Each pattern is drawn from a
@@ -111,7 +111,7 @@ _PATTERNS: list[tuple[str, re.Pattern[str], str]] = [
 
 BUCKET_MEANINGS: dict[str, str] = {name: why for name, _, why in _PATTERNS}
 BUCKET_MEANINGS.update(_DETERMINISTIC_MEANINGS)
-BUCKET_MEANINGS[UNCLASSIFIED] = "no pattern matched — read these by hand"
+BUCKET_MEANINGS[UNCLASSIFIED] = "no pattern matched: read these by hand"
 
 
 @dataclass(frozen=True)

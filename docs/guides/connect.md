@@ -15,7 +15,7 @@ Every built-in executor runs `read_only_violation()` before execution, enforces 
 | Snowflake | `contextlift[snowflake]` | `snowflake://svc_user@account/db/schema?warehouse=WH&authenticator=externalbrowser` | Enforced (`role=` connection param) | Experimental (mock-tested) |
 | Databricks | `contextlift[databricks]` | `databricks://host/sql/1.0/warehouses/<id>?catalog=<cat>&schema=<sch>` (pass token via `DATABRICKS_TOKEN` or OAuth M2M env vars) | Refused (use scoped SP/PAT) | Experimental (mock-tested) |
 
-Note: `PostgresExecutor`, `SnowflakeExecutor`, and `DatabricksExecutor` are currently verified offline against mocked drivers only (zero live cloud runs are committed yet). Pass credentials via environment variables (`PGPASSWORD`, `SNOWFLAKE_PRIVATE_KEY_PATH` / `SNOWFLAKE_TOKEN`, `DATABRICKS_CLIENT_ID` + `DATABRICKS_CLIENT_SECRET` or `DATABRICKS_TOKEN`) rather than embedding secrets in `--db` URIs. `PostgresExecutor` uses PgBouncer-safe `BEGIN TRANSACTION READ ONLY` + `SET LOCAL statement_timeout` + `SET LOCAL ROLE` with server-side named cursor streaming.
+Note: `PostgresExecutor`, `SnowflakeExecutor`, and `DatabricksExecutor` are currently verified offline against mocked drivers only (zero live cloud runs are committed yet). Pass credentials via environment variables (`PGPASSWORD`, `SNOWFLAKE_PRIVATE_KEY_PATH` / `SNOWFLAKE_TOKEN`, `DATABRICKS_CLIENT_ID` + `DATABRICKS_CLIENT_SECRET` or `DATABRICKS_TOKEN`) rather than embedding secrets in `--db` URIs. `PostgresExecutor` uses PgBouncer-safe `SET TRANSACTION READ ONLY` + `SET LOCAL statement_timeout` + `SET LOCAL ROLE` with server-side named cursor streaming.
 
 ### Role scoping (`--db-role`)
 
@@ -40,7 +40,8 @@ contextlift round --runner openai:gpt-4.1 --budget 5 --out round.json
 contextlift round --runner anthropic:claude-sonnet-4-5 --budget 5 --out round.json
 contextlift round --runner gemini --model gemini-2.5-flash --budget 5 --out round.json
 
-# Local Ollama or vLLM (loopback hosts localhost, 127.0.0.1, ::1 allowed by default)
+# Local Ollama or vLLM (loopback hosts localhost, 127.0.0.1, ::1 allowed by default and priced at $0.00/call;
+# for non-loopback self-hosted endpoints pass --usd-per-call 0)
 contextlift round --runner openai:qwen2.5-coder:32b --base-url http://localhost:11434/v1 --budget 1 --out round.json
 ```
 
@@ -117,7 +118,7 @@ Run the zero-dependency JSON-RPC 2.0 stdio server (no listening network port) ex
   "mcpServers": {
     "contextlift": {
       "command": "contextlift",
-      "args": ["serve-mcp", "--spec", "spec/", "--attestation", ".contextlift/attestation.json", "--require-signature"],
+      "args": ["serve-mcp", "--spec", "spec/", "--attestation", ".contextlift/attestation.json", "--require-signature", "--require-certified"],
       "env": {
         "CONTEXTLIFT_SIGN_KEY": "${CONTEXTLIFT_SIGN_KEY}"
       }
@@ -133,7 +134,7 @@ Run the zero-dependency JSON-RPC 2.0 stdio server (no listening network port) ex
   "mcpServers": {
     "contextlift": {
       "command": "contextlift",
-      "args": ["serve-mcp", "--spec", "spec/", "--attestation", ".contextlift/attestation.json", "--require-signature"],
+      "args": ["serve-mcp", "--spec", "spec/", "--attestation", ".contextlift/attestation.json", "--require-signature", "--require-certified"],
       "env": {
         "CONTEXTLIFT_SIGN_KEY": "${CONTEXTLIFT_SIGN_KEY}"
       }

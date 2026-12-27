@@ -52,7 +52,8 @@ after timeout exclusions). The measured ladder, each rung a paired pooled
         join keys, and column mapping - perfect but undeployable context,
         measuring the ceiling of schema-shaped hints)
 20.2%   + leak-checked worked-example bank, p < 0.0001
-        (596-question holdout, fixed 282 / broke 19)
+        (596-question holdout x 3 reps = 1,788 answers; fixed 282 / broke 19
+        at answer level; question-level final run below: fixed 79 / broke 4)
 ```
 
 Three lessons a client conversation needs:
@@ -100,16 +101,17 @@ holdout: 6.4% to 19.0%, fixed 79 / broke 4, p < 0.0001.
 
 Archived here from an earlier revision of [QUICKSTART.md](../quickstart.md) so the
 numbers keep a home alongside the later thelook runs. Public data,
-`bigquery-public-data.thelook_ecommerce`, 18 curate questions, one model, one
+`bigquery-public-data.thelook_ecommerce`, 18 curate questions x 3 reps (54 pooled
+answers; no committed run log survives for this early pilot), one model, one
 rules file as the only difference between the arms.
 
 | | rate | interval |
 |---|---|---|
-| without context | 24.1% | [14.6%, 36.9%] |
-| with context | 74.1% | [61.1%, 83.9%] |
-| lift | +50.0 points | [+21.5, +67.4] |
+| without context | 24.1% (13/54 pooled) | [14.6%, 36.9%] |
+| with context | 74.1% (40/54 pooled) | [61.1%, 83.9%] |
+| lift | +50.0 points (pooled) | [+21.5, +67.4] (legacy Wald) |
 
-8 fixed, 0 broken, p = 0.0078. The whole twelve-command loop cost **$0.34**.
+At the question level (`n = 18`): 8 fixed, 0 broken (`+44.4` points, v0.4 Tango 95% CI `[+10.6, +71.0]`, exact McNemar `p = 0.0078`). The whole twelve-command loop cost **$0.34**.
 
 ## thelook, the loop closing, 2026-09-10
 
@@ -162,7 +164,16 @@ written while staring at failures: did the author just describe the answer
 key? If the seven lines only described the 74 working questions they would
 have helped those and done nothing for the thirty nobody looked at, the
 verdict would read OVERFIT, and the gap's interval would exclude zero. It
-includes zero.
+includes zero (under v0.4 MOVER over Tango intervals, the same counts give
+`[-13.6, +35.3]`, wider than the archived v0.1 Wald `[-8.3, +29.8]`, and
+still includes zero).
+
+> **Holdout accounting caveat (mirrors [WALKTHROUGH.md](WALKTHROUGH.md)):**
+> Round 1 and Round 2 scored the same 30 held-out questions twice without a
+> persisted holdout ledger (so Round 2 printed `"and they were read once"`).
+> Applying a 2-look Holm adjustment yields `p = 0.0625` (not significant at
+> `0.05`). Current `--workspace` runs persist `.contextlift/holdout_ledger.json`
+> automatically to detect and gate re-reads.
 
 Two things this does not claim. The honest sentence is "written conventions
 make the agent match the business", not "the agent learned the business":
@@ -666,8 +677,9 @@ is the ordering of the middle.
 four realistic defects at -2.9, and this file said it was closer to the -24.3
 distractor result (which is itself now withdrawn below) than Practice 15
 predicts, calling it a lead worth following. At three repetitions it is the
-**least** harmful of the four, at -0.3 with an interval reaching +3.8. The lead
-is withdrawn.
+**least** harmful of the four, at -0.3 per-answer (`n = 1,350` answers, shown
+in the table above) and +0.7 per-question majority-vote (`n = 450` questions:
+27 fixed / 24 broke, 95% interval `[-2.4, +3.8]`). The lead is withdrawn.
 
 It was one sample of a quantity whose interval already spanned six points.
 At 450 questions the four realistic defects are not distinguishable from each
@@ -756,7 +768,7 @@ what each class is worth, on 74 working question(s):
 A negative number means the arm scored **better without that class**. Under
 the buggy v0.1.0 `_cmd_classes`, the output read as if the 22 worked examples
 were costing 27 points (66% against 39%, 21 fixed against 1 broken) and
-cleared the 12-point power floor (`power.smallest_resolvable(74)`), while the
+cleared the 14.0-point power floor (`power.smallest_resolvable(74)`), while the
 other three rows read *not shown either way* (which is not the same as costing
 nothing). Because the full arm's 22 `matchedQuery` hits were graded as 0/22
 `PRED_ERROR`, that conclusion does not stand.

@@ -331,6 +331,7 @@ def test_serve_mcp_stdio_handshake_and_all_six_tools(tmp_path):
         lift_points=18.0,
         fixed=5,
         broke=0,
+        spec_path=spec_dir,
         sign_key="mcp-key",
     )
     att_path = tmp_path / "att.json"

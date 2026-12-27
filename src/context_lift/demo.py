@@ -272,6 +272,11 @@ def prepare_demo_bundle(directory: pathlib.Path) -> dict[str, pathlib.Path]:
     treatment_path = directory / "treatment.csv"
     spec_dir = directory / "spec"
     workspace_dir = directory / "workspace"
+    if workspace_dir.exists():
+        import shutil
+        shutil.rmtree(workspace_dir / "runs", ignore_errors=True)
+        for state_file in ("index.json", "holdout_ledger.json", "budget.json", "pins.json", "state.json"):
+            (workspace_dir / state_file).unlink(missing_ok=True)
     workspace_dir.mkdir(parents=True, exist_ok=True)
 
     atomic_write_text(
@@ -434,12 +439,13 @@ def run(out=print, workdir: str | pathlib.Path | None = None) -> int:
         out("    " + paint("contextlift round", "36")
             + f" --db {db_uri} --golds {golds_arg} \\")
         out(f"      --spec {spec_arg} --predictions-control {ctrl_arg} \\")
-        out(f"      --predictions-treatment {treat_arg} --target-lift 50 --yes --budget 1")
+        out(f"      --predictions-treatment {treat_arg} --workspace {ws_arg} \\")
+        out("      --target-lift 50 --yes --budget 1")
     else:
         out("    " + paint("contextlift round", "36")
             + f" --db {db_uri} --golds {golds_arg} --spec {spec_arg}"
             + f" --predictions-control {ctrl_arg} --predictions-treatment {treat_arg}"
-            + " --target-lift 50 --yes --budget 1")
+            + f" --workspace {ws_arg} --target-lift 50 --yes --budget 1")
     out("    " + paint("contextlift", "36")
         + f" --workspace {ws_arg} next")
     return 0
