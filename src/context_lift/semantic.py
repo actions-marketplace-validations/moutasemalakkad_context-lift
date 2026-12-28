@@ -534,12 +534,12 @@ def measure_filters(measure: dict) -> str:
                 pairs.append((str(item.get("field", "")),
                               str(item.get("value", ""))))
             else:  # the legacy form: one single-key dict per condition
-                for field, value in item.items():
-                    pairs.append((str(field), str(value)))
+                for field_name, value in item.items():
+                    pairs.append((str(field_name), str(value)))
 
     take(raw)
-    return " and ".join(f'{field} is "{value}"' for field, value in pairs
-                        if field)
+    return " and ".join(f'{field_name} is "{value}"' for field_name, value in pairs
+                        if field_name)
 
 
 def apply_measure_type(kind: str, sql: str, primary_key: str = "") -> str:

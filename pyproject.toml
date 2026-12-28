@@ -119,6 +119,11 @@ packages = ["src/context_lift"]
 pythonpath = ["src", "."]
 testpaths = ["tests"]
 
+[tool.ruff.lint]
+# Pin the core pyflakes + pycodestyle error set so newer Ruff releases do not
+# silently turn on unrelated style/opinionated rule families in CI.
+select = ["E4", "E7", "E9", "F"]
+
 [tool.ruff.lint.per-file-ignores]
 # Backwards-compatibility re-export facade for CLI handlers and helpers.
 "src/context_lift/cli.py" = ["F401"]
