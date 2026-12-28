@@ -205,3 +205,37 @@ def test_the_configuration_name_is_not_the_account(tmp_path, monkeypatch):
     monkeypatch.setattr(doctor.pathlib.Path, "home", classmethod(lambda cls: tmp_path))
 
     assert doctor._gcloud_active_account() == "personal@example.com"
+
+
+def test_explain_warehouse_refusals_with_three_part_table_names():
+    """Snowflake, Databricks, and Postgres refusals naming 3-part tables like
+    `prod.sales.orders` must return the GRANT hint instead of mistaking the
+    table name for an unknown GCP permission."""
+    sf = explain(
+        "SQL access control error: Insufficient privileges to operate on table prod.sales.orders"
+    )
+    assert any("Snowflake:" in line and "GRANT SELECT" in line for line in sf)
+    assert not any("no role recorded" in line for line in sf)
+
+    dbx = explain(
+        "PERMISSION_DENIED: User does not have SELECT on Table prod.sales.orders"
+    )
+    assert any("Databricks Unity Catalog:" in line and "GRANT SELECT" in line for line in dbx)
+    assert not any("no role recorded" in line for line in dbx)
+
+    pg = explain("ERROR: permission denied for table prod.sales.orders")
+    assert any("Postgres:" in line and "GRANT SELECT" in line for line in pg)
+    assert not any("no role recorded" in line for line in pg)
+
+
+def test_snowflake_preflight_ignores_unsupported_private_key_pem_env():
+    """SnowflakeExecutor only reads SNOWFLAKE_PRIVATE_KEY_PATH, not
+    SNOWFLAKE_PRIVATE_KEY_PEM."""
+    res_pem = _preflight(needs=("snowflake",), environ={"SNOWFLAKE_PRIVATE_KEY_PEM": "dummy"})
+    sf_pem = next(r for r in res_pem if r.name == "snowflake auth env")
+    assert "SNOWFLAKE_PRIVATE_KEY_PATH" in sf_pem.detail
+    assert "detected" not in sf_pem.detail
+
+    res_path = _preflight(needs=("snowflake",), environ={"SNOWFLAKE_PRIVATE_KEY_PATH": "/tmp/key.p8"})
+    sf_path = next(r for r in res_path if r.name == "snowflake auth env")
+    assert "detected" in sf_path.detail

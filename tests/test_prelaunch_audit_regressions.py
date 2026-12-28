@@ -801,3 +801,15 @@ def test_site_csp_llms_rewrite_verdict_version_and_pypi_readme():
     assert 'href="https://github.com/moutasemalakkad/context-lift/blob/v0.4.0/README.md#try-it-and-install"' in out_md
     assert "(https://github.com/moutasemalakkad/context-lift/blob/v0.4.0/packages/pytest-sql-eval/README.md)" in out_md
     assert "(https://github.com/moutasemalakkad/context-lift/blob/v0.4.0/action.yml)" in out_md
+
+
+def test_release_workflows_stage_sha256sums_and_set_gh_repo():
+    """Split release/publish jobs run without actions/checkout and publish via
+    pypa/gh-action-pypi-publish: SHA256SUMS must be moved out of packages-dir
+    before publish, and GH_REPO must be set for gh release commands."""
+    for name in ("release.yml", "release-pytest-sql-eval.yml"):
+        text = (ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
+        assert "GH_REPO: ${{ github.repository }}" in text, name
+        mv_pos = text.find("SHA256SUMS SHA256SUMS")
+        pub_pos = text.find("pypa/gh-action-pypi-publish@")
+        assert mv_pos != -1 and pub_pos != -1 and mv_pos < pub_pos, name
