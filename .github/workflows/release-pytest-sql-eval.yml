@@ -106,7 +106,9 @@ jobs:
           path: dist-pytest-sql-eval/
 
       - name: verify SHA256SUMS
-        run: (cd dist-pytest-sql-eval && sha256sum -c SHA256SUMS)
+        run: |
+          (cd dist-pytest-sql-eval && sha256sum -c SHA256SUMS)
+          mv dist-pytest-sql-eval/SHA256SUMS SHA256SUMS
 
       - name: publish pytest-sql-eval to PyPI
         uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
@@ -116,10 +118,11 @@ jobs:
       - name: create GitHub Release with wheels and checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
             echo "GitHub Release ${GITHUB_REF_NAME} already exists"
-            gh release upload "${GITHUB_REF_NAME}" dist-pytest-sql-eval/*.whl dist-pytest-sql-eval/*.tar.gz dist-pytest-sql-eval/SHA256SUMS --clobber
+            gh release upload "${GITHUB_REF_NAME}" dist-pytest-sql-eval/*.whl dist-pytest-sql-eval/*.tar.gz SHA256SUMS --clobber
           else
-            gh release create "${GITHUB_REF_NAME}" dist-pytest-sql-eval/*.whl dist-pytest-sql-eval/*.tar.gz dist-pytest-sql-eval/SHA256SUMS --generate-notes
+            gh release create "${GITHUB_REF_NAME}" dist-pytest-sql-eval/*.whl dist-pytest-sql-eval/*.tar.gz SHA256SUMS --generate-notes
           fi

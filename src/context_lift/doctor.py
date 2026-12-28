@@ -121,16 +121,16 @@ def explain(message: str) -> list[str]:
     """
     found = permissions_in(message)
     if not found:
-        unknown = _PERMISSION.findall(message or "")
-        if unknown:
-            return [f"no role recorded for {unknown[0]}.",
-                    "add it to PERMISSION_ROLES in doctor.py once a grant makes it work."]
         wh_hints: list[str] = []
         for pat, _kind, advice in _WAREHOUSE_REFUSAL_HINTS:
             if pat.search(message or "") and advice not in wh_hints:
                 wh_hints.append(advice)
         if wh_hints:
             return wh_hints
+        unknown = _PERMISSION.findall(message or "")
+        if unknown:
+            return [f"no role recorded for {unknown[0]}.",
+                    "add it to PERMISSION_ROLES in doctor.py once a grant makes it work."]
         return ["no permission named in that message; paste the whole refusal."]
     lines = []
     for permission in found:
@@ -331,7 +331,6 @@ def preflight(
             for v in (
                 "SNOWFLAKE_PASSWORD",
                 "SNOWFLAKE_PRIVATE_KEY_PATH",
-                "SNOWFLAKE_PRIVATE_KEY_PEM",
                 "SNOWFLAKE_TOKEN",
                 "SNOWFLAKE_AUTHENTICATOR",
             )
